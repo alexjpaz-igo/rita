@@ -3,8 +3,10 @@
 //! An installed release is `<dir>/rita/rita-<target>/bin/rita` (stable) or
 //! `<dir>/rita/rita-beta-<target>/bin/rita` (beta), beside `share/rita/install.sh`, as `install.sh`
 //! lays it out. `update` runs that installer (download, sha256 check, unpack, relink) for the same
-//! channel and directory, then stops the daemon; the next hook starts the new one, and hooks
-//! enforce in-process meanwhile. A rita built from a checkout is not touched.
+//! channel and directory, then, if a daemon was running, stops it and starts the new release's
+//! daemon in its place, so the plugins that run only in the daemon are back before `update` returns.
+//! Waiting for the next hook is not enough: a machine with no hooked agent session would keep
+//! enforcing core policy only, with nothing to say so. A rita built from a checkout is not touched.
 //!
 //! The repository the releases come from is the one `install.sh` recorded in `<dir>/rita/source`
 //! (`repo=owner/name`), so an install from a fork updates from that fork. `--repo` switches it; an
@@ -14,7 +16,7 @@ use crate::app;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub fn command() -> Command {
     Command::new("update")
@@ -116,15 +118,50 @@ pub fn run(m: &ArgMatches) -> i32 {
             return 1;
         }
     }
-    if app::ask_daemon(&app::home(), &json!({"op": "shutdown"}), Duration::from_secs(5)).is_some() {
-        println!("rita update: stopped the old daemon; the next hook starts the new one.");
+    let home = app::home();
+    if app::ask_daemon(&home, &json!({"op": "shutdown"}), Duration::from_secs(5)).is_none() {
+        return 0;
     }
+    println!("rita update: stopped the old daemon.");
+    restart(&home, &dir);
     0
+}
+
+/// Start the new release's daemon once the old one has let go of the socket. A failure here is
+/// not the update's: the new rita is installed and hooks enforce core policy in-process, so it
+/// is said, with the fix, and `update` still succeeds.
+fn restart(home: &rita_core::Home, dir: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while crate::daemon::ping(home).is_some() {
+        if Instant::now() > deadline {
+            eprintln!("rita update: the old daemon is still answering after 10s. Fix: `rita down && rita up`.");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let Some(new) = new_binary(dir) else {
+        eprintln!("rita update: the new rita is not under {}. Fix: `rita up`.", dir.join("rita").display());
+        return;
+    };
+    match std::process::Command::new(&new).arg("up").status() {
+        Ok(s) if s.success() => {}
+        _ => eprintln!("rita update: the new daemon did not start; hooks enforce core policy until it does. Fix: `rita up`."),
+    }
+}
+
+/// The binary the installer just unpacked: it leaves one `rita-*/bin/rita` under `<dir>/rita`.
+pub fn new_binary(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir.join("rita"))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("rita-")))
+        .map(|e| e.path().join("bin/rita"))
+        .find(|p| p.is_file())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{installed, recorded_repo, valid_repo};
+    use super::{installed, new_binary, recorded_repo, valid_repo};
     use std::fs;
 
     fn layout(name: &str) -> (tempdir::Dir, std::path::PathBuf) {
@@ -173,6 +210,19 @@ mod tests {
     }
 
     #[test]
+    fn the_new_binary_is_the_one_the_installer_unpacked() {
+        let d = tempdir::Dir::new();
+        assert_eq!(new_binary(&d.0), None, "nothing installed");
+        fs::create_dir_all(d.0.join("rita")).unwrap();
+        fs::write(d.0.join("rita/source"), "repo=alexjpaz/rita\n").unwrap();
+        assert_eq!(new_binary(&d.0), None, "only the record: no binary");
+        let bin = d.0.join("rita/rita-aarch64-apple-darwin/bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("rita"), "").unwrap();
+        assert_eq!(new_binary(&d.0), Some(bin.join("rita")));
+    }
+
+    #[test]
     fn only_owner_slash_name_is_a_repository() {
         for ok in ["alexjpaz/rita", "some-org/rita.fork", "a_b/c-d"] {
             assert!(valid_repo(ok), "{ok}");
@@ -196,8 +246,12 @@ mod tests {
                 let _ = std::fs::remove_dir_all(&self.0);
             }
         }
-        fn rand() -> u128 {
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        /// Unique per test in this process: tests run in parallel and the clock alone can repeat.
+        fn rand() -> String {
+            static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            format!("{t}-{n}")
         }
     }
 }
