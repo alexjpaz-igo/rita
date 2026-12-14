@@ -36,3 +36,26 @@ fails too, since build scripts are linked even then.
 A fork's `release.yml` publishes to the fork itself. Install from it with
 `curl -fsSL https://raw.githubusercontent.com/<owner>/rita/main/install.sh | REPO=<owner>/rita CHANNEL=beta bash`,
 and `rita update` stays on it.
+
+## Releases
+
+There is no version-bump pull request. Every merge to main that passes `check` is released: the
+`release` workflow works out the bump with `tools/release_version.py`, commits the new version on
+top of the merged commit, tags it `vX.Y.Z` and publishes it (the beta is refreshed too). The tag
+carries the release commit; main is never pushed to, so main's `Cargo.toml` can name an older
+version. The tags are the version of record.
+
+The bump is the highest any pull request merged since the last stable tag asks for:
+
+| Asked by | major | minor | patch | no release |
+|---|---|---|---|---|
+| label | `release:major` | `release:minor` | `release:patch` | `release:none` |
+| end of title | `[major]` | `[minor]` | `[patch]` | `[no release]` |
+| title prefix | `feat!:`, or `BREAKING CHANGE` in the body | `feat:` | `fix:` or any other `type:` | |
+| first word | | Add, New, Introduce, Support, Allow, Enable; `rita <cmd>: ...` | anything else | |
+
+Before 1.0.0 a major change bumps the minor version. A suffix makes a release candidate: the label
+`release:rc` or `[rc]` at the end of the title publishes `vX.Y.Z-rc.N` as a pre-release, and the
+next merge without it releases the plain `vX.Y.Z`. To pick a version yourself, set it in
+`Cargo.toml` in your pull request: a version above the last tag is released as it is.
+`python3 tools/release_version.py next --sha HEAD` shows what the next release would be.

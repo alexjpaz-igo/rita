@@ -3,9 +3,14 @@ name: release
 #   beta:   every commit on main that passes `check`. One rolling pre-release tagged `beta`, rebuilt
 #           at the new commit each time, so its download links never change:
 #           https://github.com/<owner>/rita/releases/download/beta/rita-beta-<target>.tar.gz
-#   stable: vX.Y.Z, the version in Cargo.toml. Published by the same main run that publishes the beta
-#           whenever that version has no release yet, so merging a version bump releases it; a
-#           pushed tag vX.Y.Z (which must match Cargo.toml) does the same by hand.
+#   stable: vX.Y.Z, released automatically. After `check` passes on main, tools/release_version.py
+#           works out the bump from the pull requests merged since the last stable tag (labels
+#           release:major|minor|patch|none|rc, title markers like [minor] or [rc], conventional
+#           prefixes, else the title's first word) and the run writes that version into a release
+#           commit on top of the merged commit, tags it vX.Y.Z, builds and publishes it. The
+#           release commit is reached through its tag only: main is protected (changes go through a
+#           PR), so main's Cargo.toml can lag; the tags are the version of record. `[rc]` publishes
+#           vX.Y.Z-rc.N as a pre-release. A pushed tag vX.Y.Z (matching Cargo.toml) still works by hand.
 #           https://github.com/<owner>/rita/releases/latest/download/rita-<target>.tar.gz
 on:
   workflow_run:
@@ -19,9 +24,10 @@ permissions:
   contents: read
 
 concurrency:
-  # A newer main supersedes a beta still building; stable tags never cancel each other.
-  group: release-${{ github.event_name == 'push' && github.ref || 'beta' }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  # Main runs queue rather than cancel: a run may already have pushed its tag. A run that waited
+  # behind another releases everything merged since the last tag, so a stack ships as one release.
+  group: release-${{ github.event_name == 'push' && github.ref || 'main' }}
+  cancel-in-progress: false
 
 jobs:
   plan:
@@ -30,17 +36,28 @@ jobs:
       github.event_name == 'push' ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write        # push the release tag
+      pull-requests: read    # read merged PRs' titles and labels for the bump
     outputs:
       sha: ${{ steps.p.outputs.sha }}
       beta: ${{ steps.p.outputs.beta }}
+      prerelease: ${{ steps.p.outputs.prerelease }}
       stable_tag: ${{ steps.p.outputs.stable_tag }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0       # every tag and the history since the last one
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
       - id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          prerelease=false
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             tag="${GITHUB_REF_NAME}"
             if [ "$tag" != "v$version" ]; then
@@ -48,16 +65,32 @@ jobs:
               exit 1
             fi
             beta=false; stable="$tag"
+            case "$version" in *-rc.*) prerelease=true ;; esac
           else
-            # Every main run refreshes the beta; a version with no release yet is also published.
+            # Every main run refreshes the beta. The stable release is worked out from what merged.
             beta=true; stable=""
-            if ! git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
-              stable="v$version"
+            python3 tools/release_version.py next --sha HEAD > "$RUNNER_TEMP/plan"
+            cat "$RUNNER_TEMP/plan"
+            next=$(sed -n 's/^version=//p' "$RUNNER_TEMP/plan")
+            prerelease=$(sed -n 's/^prerelease=//p' "$RUNNER_TEMP/plan")
+            if [ -n "$next" ]; then
+              python3 tools/release_version.py set "$next"
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              prs=$(sed -n 's/^prs=//p' "$RUNNER_TEMP/plan" | sed 's/[0-9][0-9]*/#&/g')
+              level=$(sed -n 's/^level=//p' "$RUNNER_TEMP/plan")
+              git commit -qam "Release $next" -m "Automatic $level release of ${prs:-main}, made by release.yml after check passed."
+              git tag -a "v$next" -m "rita $next"
+              # Only the tag is pushed: the release commit is not on main (main takes changes by PR).
+              git push origin "refs/tags/v$next"
+              stable="v$next"
             fi
           fi
-          echo "beta=$beta" >> "$GITHUB_OUTPUT"; echo "stable_tag=$stable" >> "$GITHUB_OUTPUT"
-          echo "plan: beta=$beta stable=${stable:-none} (Cargo.toml $version)"
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          {
+            echo "beta=$beta"; echo "stable_tag=$stable"; echo "prerelease=$prerelease"
+            echo "sha=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+          echo "plan: beta=$beta stable=${stable:-none} prerelease=$prerelease"
 
   build:
     needs: plan
@@ -179,6 +212,14 @@ jobs:
         env:
           TAG: ${{ needs.plan.outputs.stable_tag }}
         run: |
-          # The tag exists when pushed by hand; otherwise it is made here, at the commit checked.
-          files=$(ls dist/rita-*.tar.gz dist/rita-*.tar.gz.sha256 | grep -v '/rita-beta-')
-          gh release create "$TAG" $files dist/*.whl --target "$SHA" --title "rita ${TAG#v}" --generate-notes --latest
+          # The tag always exists here: pushed by hand, or by the plan job with its release commit.
+          files=()
+          for f in dist/rita-*.tar.gz dist/rita-*.tar.gz.sha256; do
+            case "$f" in dist/rita-beta-*) ;; *) files+=("$f") ;; esac
+          done
+          if [ "${{ needs.plan.outputs.prerelease }}" = true ]; then
+            channel=(--prerelease --latest=false)
+          else
+            channel=(--latest)
+          fi
+          gh release create "$TAG" "${files[@]}" dist/*.whl --verify-tag --title "rita ${TAG#v}" --generate-notes "${channel[@]}"
