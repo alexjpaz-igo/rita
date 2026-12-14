@@ -3,9 +3,10 @@ on:
   push:
     branches: [main]
     paths-ignore: ["docs/**", "**/*.md"]
+  # No paths filter on pull requests: `check` is a required status, and a workflow that never starts
+  # leaves a docs-only PR blocked forever. The `scope` job decides instead, and a skipped `check`
+  # counts as passed.
   pull_request:
-    # A change to docs alone runs nothing.
-    paths-ignore: ["docs/**", "**/*.md"]
 
 permissions:
   contents: read
@@ -15,7 +16,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Does the change touch anything but docs? A change to docs alone skips `check`.
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.s.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: s
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          changed=$(git diff --name-only "$BASE"..."$HEAD")
+          code=$(printf '%s\n' "$changed" | grep -v -e '^docs/' -e '\.md$' | grep -c . || true)
+          echo "scope: $(printf '%s\n' "$changed" | grep -c .) file(s) changed, $code outside docs"
+          echo "code=$([ "$code" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
   check:
+    needs: scope
+    if: needs.scope.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
