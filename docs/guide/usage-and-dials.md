@@ -50,6 +50,19 @@ A child profile can move a switch towards `enforce`, never back.
 enforcement = "shadow"   # warn, never block; a child profile can set "enforce"
 ```
 
+### The operator's prompt is never blocked
+
+A `prompt` event (Claude Code's `UserPromptSubmit`) is never denied, whatever the switches: an invalid profile, a pending loosening, a spent budget or a failed preflight. Refusing the prompt would lock the operator out of the session that fixes the cause. Each deny the prompt would have met reaches the agent as a `rita warning (shadow, not blocked)` line and is recorded as a `shadow_deny` row. Tool calls still fail closed.
+
+### Kill switch (beta only)
+
+On a beta release (`rita update --channel beta`), rita steps aside entirely when either is set:
+
+- `RITA_KILL=1` in the agent's environment (start the agent with it), or
+- a file named `kill` in the operator's directory: `touch ~/.config/rita-operator/kill` from any terminal. It applies from the next hook, with no restart. `rm` it to turn rita back on.
+
+While it is on, every hook is allowed and nothing is evaluated or recorded. A stable release and a dev build ignore both.
+
 ## Dials
 
 A dial is a named preset over ordinary settings, so its effect can be read and compared.
