@@ -12,8 +12,11 @@
 //! - `clean` removes the generated files that still match the manifest (an edited one is kept and
 //!   named, unless `--force`) and takes back only the entries `--register` added.
 //! - `reset` is `clean --force`, then the settings file as it was before rita: the original bytes when
-//!   nothing else in it changed since, otherwise the current file with rita's entries removed. Then
-//!   `<state>/claude-code/` is gone and Claude Code is as it was before `sync`.
+//!   nothing else in it changed since, otherwise the current file with rita's entries removed.
+//! - Neither removes the plugin directory itself: `clean` and `reset` leave an empty plugin there
+//!   (`.claude-plugin/plugin.json` only), so a session started with `--plugin-dir` on it, by a
+//!   launcher or already running, still starts instead of failing. `reset --purge` removes
+//!   `<state>/claude-code/` entirely.
 //!
 //! Every subcommand takes `--dry-run`. The settings file is `$CLAUDE_CONFIG_DIR/settings.json`, else
 //! `~/.claude/settings.json`; registering rewrites it as sorted, two-space JSON.
@@ -50,7 +53,13 @@ pub fn command() -> Command {
                 .arg(Arg::new("force").long("force").action(ArgAction::SetTrue).help("Remove generated files even if they were edited"))
                 .arg(dry()),
         )
-        .subcommand(Command::new("reset").about("clean --force, then Claude Code's settings as they were before rita").arg(dry()))
+        .subcommand(
+            Command::new("reset")
+                .about("clean --force, then Claude Code's settings as they were before rita; an empty plugin stays for --plugin-dir")
+                .arg(Arg::new("purge").long("purge").action(ArgAction::SetTrue)
+                    .help("Also remove the plugin directory (a session started with --plugin-dir on it then fails at start)"))
+                .arg(dry()),
+        )
 }
 
 pub fn run(m: &ArgMatches) -> i32 {
@@ -68,7 +77,7 @@ pub fn run(m: &ArgMatches) -> i32 {
             if sub.get_flag("json") { vec![v.to_string()] } else { describe(&v) }
         }),
         "clean" => ws.clean(force, dry),
-        "reset" => ws.reset(dry),
+        "reset" => ws.reset(dry, sub.get_flag("purge")),
         _ => unreachable!("clap knows the subcommands"),
     };
     match result {
@@ -338,6 +347,7 @@ impl Workspace {
             return Ok(out);
         }
         let kept = self.remove_files(&m, force)?;
+        out.extend(self.leave_placeholder()?);
         if kept.is_empty() {
             let _ = fs::remove_file(self.manifest_path());
         } else {
@@ -375,7 +385,8 @@ impl Workspace {
         Ok(vec![format!("{} {} from {DIRS_VAR} in {}", if dry { "would take back" } else { "took back" }, added.join(":"), self.settings.display())])
     }
 
-    pub fn reset(&self, dry: bool) -> Result<Vec<String>, String> {
+    pub fn reset(&self, dry: bool, purge: bool) -> Result<Vec<String>, String> {
+        let had_plugin = self.plugin().is_dir();
         let m = self.manifest()?;
         let record = m.as_ref().map(|m| m["registered"].clone()).unwrap_or(Value::Null);
         let mut out = Vec::new();
@@ -402,11 +413,42 @@ impl Workspace {
             }
             _ => {}
         }
-        if !dry && self.dir.exists() {
-            fs::remove_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        if purge || !had_plugin {
+            if !dry && self.dir.exists() {
+                fs::remove_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+            }
+            out.push(format!("{} {}", if dry { "would remove" } else { "removed" }, self.dir.display()));
+            return Ok(out);
         }
-        out.push(format!("{} {}", if dry { "would remove" } else { "removed" }, self.dir.display()));
+        // Everything but the plugin directory; the placeholder stays for `--plugin-dir`.
+        for e in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            if e.file_name() == "plugin" || dry {
+                continue;
+            }
+            let path = e.path();
+            let gone = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
+            gone.map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        out.push(format!("{} the rest of {}", if dry { "would remove" } else { "removed" }, self.dir.display()));
+        if !dry {
+            out.extend(self.leave_placeholder()?);
+        }
         Ok(out)
+    }
+
+    /// An empty plugin where the generated one was, so a session that loads it with `--plugin-dir`
+    /// (a launcher, or a session already running) still starts. Not in the manifest: `sync`
+    /// overwrites it, and `edited` never sees it.
+    fn leave_placeholder(&self) -> Result<Vec<String>, String> {
+        let file = self.plugin().join(".claude-plugin/plugin.json");
+        if file.is_file() {
+            return Ok(vec![]);
+        }
+        let body = json!({"name": PLUGIN_NAME, "version": env!("RITA_VERSION").split(' ').next().unwrap_or("0.0.0"),
+            "description": "Emptied by `rita claude-code clean` or `reset`: no skills. `rita claude-code sync` fills it again."});
+        fs::create_dir_all(file.parent().expect("a parent")).map_err(|e| format!("{}: {e}", file.display()))?;
+        fs::write(&file, pretty(&body)).map_err(|e| format!("{}: {e}", file.display()))?;
+        Ok(vec![format!("left an empty plugin at {} so sessions that load it still start (`reset --purge` removes it)", self.plugin().display())])
     }
 }
 
@@ -467,7 +509,7 @@ fn prune(dir: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::Workspace;
+    use super::{walk, Workspace, PLUGIN_NAME};
     use serde_json::{json, Value};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -536,7 +578,7 @@ mod tests {
         assert!(!w.dir.join("plugin/context.md").exists());
         assert!(w.sync("p", &src, false, None, false, false).unwrap_err().contains("edited since the last sync"));
         w.clean(true, false).unwrap();
-        assert!(!w.dir.join("plugin").exists(), "forced: nothing left");
+        assert_eq!(files_under(&w.dir.join("plugin")), [".claude-plugin/plugin.json"], "forced: only the empty plugin is left");
     }
 
     #[test]
@@ -567,10 +609,34 @@ mod tests {
         w.sync("p", &src, false, Some(Path::new("/opt/rita/plugins/claude-code")), true, false).unwrap();
         let again: Value = serde_json::from_str(&fs::read_to_string(&w.settings).unwrap()).unwrap();
         assert_eq!(again, s, "a second sync --register adds nothing");
-        let out = w.reset(false).unwrap().join("\n");
+        let out = w.reset(false, false).unwrap().join("\n");
         assert!(out.contains("byte for byte"), "{out}");
         assert_eq!(fs::read_to_string(&w.settings).unwrap(), original);
-        assert!(!w.dir.exists());
+        assert_eq!(files_under(&w.dir), ["plugin/.claude-plugin/plugin.json"], "only the empty plugin stays");
+        w.reset(false, true).unwrap();
+        assert!(!w.dir.exists(), "--purge removes it all");
+    }
+
+    #[test]
+    fn a_plugin_dir_emptied_by_reset_still_loads_and_sync_fills_it() {
+        let t = tmp();
+        let src = vec![skill_plugin(&t.0, "demo", "hello")];
+        let w = ws(&t);
+        w.sync("p", &src, false, None, false, false).unwrap();
+        let out = w.reset(false, false).unwrap().join("\n");
+        assert!(out.contains("left an empty plugin"), "{out}");
+        let placeholder: Value = serde_json::from_str(&fs::read_to_string(w.dir.join("plugin/.claude-plugin/plugin.json")).unwrap()).unwrap();
+        assert_eq!(placeholder["name"], PLUGIN_NAME);
+        assert!(w.status().unwrap().is_null(), "no manifest: nothing synced");
+        w.sync("p", &src, false, None, false, false).unwrap();
+        assert!(w.dir.join("plugin/skills/hello/SKILL.md").is_file());
+        assert!(w.status().unwrap()["edited"].as_array().unwrap().is_empty(), "the placeholder is not an edit");
+    }
+
+    fn files_under(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = walk(dir).iter().map(|p| p.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        v.sort();
+        v
     }
 
     #[test]
@@ -585,7 +651,7 @@ mod tests {
         let mut s: Value = serde_json::from_str(&fs::read_to_string(&w.settings).unwrap()).unwrap();
         s["theme"] = json!("dark");
         fs::write(&w.settings, serde_json::to_string(&s).unwrap()).unwrap();
-        let out = w.reset(false).unwrap().join("\n");
+        let out = w.reset(false, false).unwrap().join("\n");
         assert!(out.contains("changed after rita's backup"), "{out}");
         let after: Value = serde_json::from_str(&fs::read_to_string(&w.settings).unwrap()).unwrap();
         assert_eq!(after, json!({"env": {"CLAUDE_CODE_PLUGIN_DIRS": "/mine/plugin"}, "theme": "dark"}));
@@ -598,14 +664,14 @@ mod tests {
         let w = ws(&t);
         w.sync("p", &src, false, None, true, false).unwrap();
         assert!(w.settings.is_file());
-        w.reset(false).unwrap();
+        w.reset(false, false).unwrap();
         assert!(!w.settings.exists(), "it did not exist before rita");
     }
 
     #[test]
     fn reset_with_nothing_synced_is_harmless() {
         let t = tmp();
-        let out = ws(&t).reset(false).unwrap();
+        let out = ws(&t).reset(false, false).unwrap();
         assert_eq!(out.len(), 1, "{out:?}");
     }
 }
