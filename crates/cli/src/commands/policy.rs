@@ -99,7 +99,7 @@ pub fn sandbox_paths(home: &Home, store: &dyn Store) -> (Vec<String>, Vec<String
 }
 
 /// The core's pending change and the sandbox paths that wait, as one change to show.
-fn pending_all(home: &Home, store: &dyn Store) -> Result<Option<Value>, String> {
+pub fn pending_all(home: &Home, store: &dyn Store) -> Result<Option<Value>, String> {
     let core = pending(store)?;
     let (_, waiting) = sandbox_paths(home, store);
     if waiting.is_empty() {
