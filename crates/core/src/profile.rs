@@ -135,6 +135,46 @@ impl Profile {
         v.as_float().or_else(|| v.as_integer().map(|i| i as f64))
     }
 
+    /// Create `<config>/profiles/<name>/profile.toml`, a profile that extends `base` and adds nothing.
+    /// Refuses a name that already resolves on the search path, and a base that does not load.
+    pub fn create(name: &str, base: &str, home: &Home) -> Result<PathBuf, String> {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err(format!("profile name {name:?}: use letters, digits, '-' and '_'."));
+        }
+        if let Some(found) = home.profile_dirs().iter().map(|d| d.join(name)).find(|d| d.join("profile.toml").is_file())
+        {
+            return Err(format!(
+                "profile {name:?} already exists at {}. Fix: pick another name, or edit that one.",
+                found.display()
+            ));
+        }
+        Self::load(base, home).map_err(|e| format!("cannot create {name:?} from {base:?}: {e}"))?;
+        let dir = home.config.join("profiles").join(name);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let file = dir.join("profile.toml");
+        let text = format!(
+            "# Created by rita from `{base}` on {day}. It inherits everything from `{base}`; add or tighten here.\n\
+             [profile]\nname = \"{name}\"\nextends = \"{base}\"\ndescription = \"{base}, plus local changes\"\n",
+            day = crate::util::day(crate::util::now_ms()),
+        );
+        std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+        Ok(file)
+    }
+
+    /// Load the active profile. When it is found nowhere on the search path and `profile_auto_create`
+    /// allows it (default `minimal`), create it from that base first. Returns the file it created.
+    pub fn load_active(name: &str, home: &Home) -> Result<(Profile, Option<PathBuf>), String> {
+        match Self::load(name, home) {
+            Ok(p) => Ok((p, None)),
+            Err(e) if e.contains(&format!("profile {name:?} not found")) => {
+                let Some(base) = home.profile_auto_create().filter(|b| b != name) else { return Err(e) };
+                let file = Self::create(name, &base, home).map_err(|c| format!("{e} Auto-create failed: {c}"))?;
+                Ok((Self::load(name, home)?, Some(file)))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// Find `<name>/profile.toml` and merge its `extends` chain.
     pub fn load(name: &str, home: &Home) -> Result<Profile, String> {
         let mut out = Profile::default();
@@ -353,6 +393,47 @@ sign_only_secrets = ["review-key"]
             assert!(err.contains(want), "{want}: {err}");
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[test]
+    fn create_extends_the_base_and_refuses_duplicates() {
+        let (home, dir) = home_with(&[("base", BASE)]);
+        let file = Profile::create("mine", "base", &home).unwrap();
+        assert_eq!(file, dir.join("profiles/mine/profile.toml"));
+        let p = Profile::load("mine", &home).unwrap();
+        assert_eq!(p.chain, ["base", "mine"]);
+        assert_eq!(p.enable, ["gitguard"], "inherits the base unchanged");
+        assert!(Profile::create("mine", "base", &home).unwrap_err().contains("already exists"));
+        assert!(Profile::create("other", "ghost", &home).unwrap_err().contains("not found"));
+        assert!(Profile::create("../x", "base", &home).unwrap_err().contains("letters"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn missing_active_profile_is_created_from_the_configured_base() {
+        let (home, dir) = home_with(&[("base", BASE)]);
+        std::fs::write(dir.join("config.toml"), "profile_auto_create = \"base\"\n").unwrap();
+        let (p, made) = Profile::load_active("fresh", &home).unwrap();
+        assert_eq!(made, Some(dir.join("profiles/fresh/profile.toml")));
+        assert_eq!(p.chain, ["base", "fresh"]);
+        let (_, again) = Profile::load_active("fresh", &home).unwrap();
+        assert_eq!(again, None, "created once");
+        std::fs::write(dir.join("config.toml"), "profile_auto_create = \"off\"\n").unwrap();
+        assert!(Profile::load_active("other", &home).unwrap_err().contains("not found"));
+        assert!(!dir.join("profiles/other").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn config_toml_profile_path_is_searched() {
+        let (home, dir) = home_with(&[]);
+        let extra = dir.join("module/profiles/team");
+        std::fs::create_dir_all(&extra).unwrap();
+        std::fs::write(extra.join("profile.toml"), "[profile]\nname = \"team\"\n").unwrap();
+        std::fs::write(dir.join("config.toml"), format!("profile_path = [{:?}]\n", dir.join("module/profiles")))
+            .unwrap();
+        assert_eq!(Profile::load("team", &home).unwrap().chain, ["team"]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

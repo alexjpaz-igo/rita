@@ -7,7 +7,7 @@ use serde_json::json;
 
 pub fn command() -> Command {
     Command::new("profile")
-        .about("Show or list profiles")
+        .about("Show, list or create profiles")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(
@@ -17,11 +17,34 @@ pub fn command() -> Command {
                 .arg(Arg::new("json").long("json").action(ArgAction::SetTrue)),
         )
         .subcommand(Command::new("list").about("Profiles found on the search path"))
+        .subcommand(
+            Command::new("new")
+                .about("Create <config>/profiles/<name>/profile.toml extending another profile (default: minimal)")
+                .arg(Arg::new("name").required(true))
+                .arg(Arg::new("from").long("from").default_value("minimal").help("The profile it extends"))
+                .arg(Arg::new("use").long("use").action(ArgAction::SetTrue).help("Also make it the active profile in config.toml")),
+        )
 }
 
 pub fn run(m: &ArgMatches) -> i32 {
     let home = app::home();
     match m.subcommand() {
+        Some(("new", sub)) => {
+            let name = sub.get_one::<String>("name").expect("required");
+            let base = sub.get_one::<String>("from").expect("defaulted");
+            let file = match Profile::create(name, base, &home) {
+                Ok(f) => f,
+                Err(e) => return app::fail(e),
+            };
+            println!("created {} (extends {base})", file.display());
+            if sub.get_flag("use") {
+                if let Err(e) = set_active(&home, name) {
+                    return app::fail(e);
+                }
+                println!("active profile is now {name} ({})", home.config.join("config.toml").display());
+            }
+            0
+        }
         Some(("list", _)) => {
             let active = home.active_profile();
             let mut seen = Vec::new();
@@ -83,4 +106,32 @@ pub fn run(m: &ArgMatches) -> i32 {
         }
         _ => unreachable!("clap checks the subcommand"),
     }
+}
+
+/// Set `profile = "<name>"` in config.toml: replace the top-level line, else add one at the top.
+/// Edits the text so comments and other keys stay as they are.
+fn set_active(home: &rita_core::util::Home, name: &str) -> Result<(), String> {
+    let path = home.config.join("config.toml");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let line = format!("profile = \"{name}\"");
+    let mut done = false;
+    let mut in_table = false;
+    let mut out: Vec<String> = text
+        .lines()
+        .map(|l| {
+            let t = l.trim_start();
+            in_table |= t.starts_with('[');
+            let key = t.split('=').next().unwrap_or("").trim();
+            if !done && !in_table && key == "profile" && t.contains('=') {
+                done = true;
+                return line.clone();
+            }
+            l.to_string()
+        })
+        .collect();
+    if !done {
+        out.insert(0, line);
+    }
+    std::fs::create_dir_all(&home.config).map_err(|e| format!("{}: {e}", home.config.display()))?;
+    std::fs::write(&path, out.join("\n") + "\n").map_err(|e| format!("{}: {e}", path.display()))
 }

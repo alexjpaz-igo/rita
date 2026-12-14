@@ -254,7 +254,25 @@ impl Engine {
         };
         let control = self.home.state.join("control-plane/policy.json");
         l.watch.push((control.clone(), None));
-        let profile = self.profile_name().map(|name| Profile::load(&name, &self.home));
+        // The active profile from config (not an explicit --profile) is created from the
+        // auto-create base when it is found nowhere; the alert says where.
+        let explicit = self.opts.profile.is_some();
+        let profile = self.profile_name().map(|name| {
+            if explicit {
+                return Profile::load(&name, &self.home);
+            }
+            Profile::load_active(&name, &self.home).map(|(p, made)| {
+                if let Some(file) = made {
+                    l.alerts.push(format!(
+                        "profile {name:?} was not found, so rita created it at {} from {:?}. Fix: edit it, or point \
+                         `profile_path` in config.toml at the directory that holds the real one.",
+                        file.display(),
+                        p.chain.first().cloned().unwrap_or_default()
+                    ));
+                }
+                p
+            })
+        });
         let (core, core_shadow, unset) =
             Policy::core_switched(|sw| profile.as_ref().and_then(|p| p.as_ref().ok()).and_then(|p| p.switch(sw)));
         (l.policy, l.core_shadow) = (core, core_shadow);
