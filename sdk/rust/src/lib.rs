@@ -471,6 +471,10 @@ pub struct Outcome {
     /// For an ask: who may answer it and how (`modes`, `mode`, `scope`, `source`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<Value>,
+    /// Shown to the person only, never to the model (Claude Code: `systemMessage`). The hook
+    /// client adds it after the decision is recorded, so no audit row carries it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notice: Vec<String>,
 }
 
 impl Outcome {

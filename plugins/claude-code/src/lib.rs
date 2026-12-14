@@ -7,6 +7,8 @@
 //! | --- | --- |
 //! | deny on `pre_tool` | `permissionDecision: "deny"` with the reason |
 //! | ask on `pre_tool` that chat may answer | `permissionDecision: "ask"`: Claude Code's own prompt |
+//! | ask answered by a reply (`mode: "reply"`: no prompt in this permission mode) | `permissionDecision: "deny"`; the code goes to `systemMessage` |
+//! | a notice for the person | `systemMessage` (shown to the user, not to the model) |
 //! | any other ask on `pre_tool` | `permissionDecision: "deny"` with how to approve, then retry |
 //! | deny on `prompt` | `decision: "block"` with the reason |
 //! | context | `additionalContext` |
@@ -88,7 +90,9 @@ impl Adapter for ClaudeCode {
                 let chat = outcome.approval.as_ref().is_some_and(|a| {
                     a["modes"].as_array().is_some_and(|m| m.iter().any(|x| x == "chat"))
                 });
-                specific["permissionDecision"] = json!(if d == "ask" && !chat { "deny" } else { d });
+                // No permission prompt in this mode: the person approves by replying with a code.
+                let reply = outcome.approval.as_ref().is_some_and(|a| a["mode"] == "reply");
+                specific["permissionDecision"] = json!(if d == "ask" && (!chat || reply) { "deny" } else { d });
                 specific["permissionDecisionReason"] = json!(outcome.reason);
             }
             (EventKind::Prompt, "deny") => {
@@ -106,6 +110,9 @@ impl Adapter for ClaudeCode {
         }
         if specific.as_object().is_some_and(|o| o.len() > 1) {
             top["hookSpecificOutput"] = specific;
+        }
+        if !outcome.notice.is_empty() {
+            top["systemMessage"] = json!(outcome.notice.join("\n"));
         }
         let stdout = if top.as_object().is_some_and(|o| o.is_empty()) { String::new() } else { top.to_string() };
         HookOutput { stdout, stderr: String::new(), exit_code: 0 }
@@ -177,6 +184,15 @@ mod tests {
         let token = Outcome { approval: Some(json!({"modes": ["token", "channel"]})), ..ask.clone() };
         assert_eq!(out("PreToolUse", &token)["hookSpecificOutput"]["permissionDecision"], "deny");
         let chat = Outcome { approval: Some(json!({"modes": ["chat", "token"]})), ..ask.clone() };
+        let reply = Outcome {
+            approval: Some(json!({"modes": ["chat", "token"], "mode": "reply"})),
+            notice: vec!["reply: approve ABC234".into()],
+            ..ask.clone()
+        };
+        let r = out("PreToolUse", &reply);
+        assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny", "no prompt to answer: a deny that waits");
+        assert_eq!(r["systemMessage"], "reply: approve ABC234");
+        assert!(!r["hookSpecificOutput"]["permissionDecisionReason"].to_string().contains("ABC234"), "the code is not in the model's reason");
         let v = out("PreToolUse", &chat);
         assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "ask");
         assert_eq!(v["hookSpecificOutput"]["permissionDecisionReason"], "needs a grant");

@@ -205,7 +205,7 @@ impl Tracker {
     /// One event from an adapter: track it, then let the engine decide. A prompt's route is bound
     /// to the profile's model for its alias on the way out (`app::bind_route`).
     pub fn handle(&self, engine: &Engine, req: Request) -> Outcome {
-        crate::commands::approvals::observe(engine, &req);
+        let said = crate::commands::approvals::observe(engine, &req);
         if req.session.is_empty() {
             let mut out = engine.handle(req);
             crate::app::bind_route(engine, &mut out);
@@ -217,6 +217,7 @@ impl Tracker {
         self.observe(&*engine.store, &req);
         let mut out = engine.handle(req);
         crate::app::bind_route(engine, &mut out);
+        out.context.extend(said);
         out
     }
 
