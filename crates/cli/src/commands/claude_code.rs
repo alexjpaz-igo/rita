@@ -93,7 +93,10 @@ pub fn settings_path() -> PathBuf {
 
 /// The active profile's name and its enabled skill plugins, as (name, directory).
 fn sources(home: &rita_core::util::Home) -> Result<(String, Vec<(String, PathBuf)>), String> {
-    let name = home.active_profile().ok_or("no active profile. Fix: `rita profile use <name>`, or --profile <name>")?;
+    let name = home.active_profile().ok_or("no active profile. Fix: `profile = \"<name>\"` in config.toml, RITA_PROFILE, or --profile <name>")?;
+    if let Some((_, file, base)) = super::profile::ensure_active(home) {
+        eprintln!("rita: profile {name:?} was not found; created {} from {base:?}.", file.display());
+    }
     let profile = rita_core::profile::Profile::load(&name, home)?;
     let mut out = Vec::new();
     for (dir, manifest) in super::plugin::discover() {

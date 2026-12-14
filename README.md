@@ -63,6 +63,12 @@ It unpacks to `~/.local/opt/rita`, links `~/.local/bin/rita` (and says so if tha
 Each release also carries the Python SDK as a wheel (`rita_sdk-<version>-py3-none-any.whl`).
 Your own profiles and plugins live outside the install: `~/.config/rita/{profiles,plugins}`, or any
 directories on `RITA_PROFILE_PATH` and `RITA_PLUGIN_PATH`; a profile there can `extends = "default"`.
+To keep those directories out of the shell, list them in `~/.config/rita/config.toml` as
+`profile_path = ["~/src/my-module/profiles"]` and `plugin_path = [...]`; rita searches them after the
+environment variables. `rita profile new <name> --from minimal [--use]` creates a profile that extends
+another. If the active profile is found nowhere, rita creates it from `minimal` in
+`~/.config/rita/profiles/<name>` and raises an alert saying so; set `profile_auto_create = "<base>"` to
+pick another base, or `"off"` to keep failing closed instead.
 `rita paths` shows where everything is. In another repository's CI:
 
 ```yaml
