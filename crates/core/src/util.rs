@@ -130,12 +130,8 @@ impl Home {
             .map(|v| v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect())
             .unwrap_or_default();
         // `profile_path` / `plugin_path` in config.toml: the same list, without depending on the shell.
-        let key = if sub == "profiles" { "profile_path" } else { "plugin_path" };
-        for d in self.config_paths(key) {
-            if !dirs.contains(&d) {
-                dirs.push(d);
-            }
-        }
+        let extra = self.config_paths(if sub == "profiles" { "profile_path" } else { "plugin_path" });
+        dirs.extend(extra.into_iter().filter(|d| !dirs.contains(d)).collect::<Vec<_>>());
         dirs.push(self.config.join(sub));
         if let Some(root) = &self.root {
             dirs.push(root.join(sub));
@@ -156,33 +152,19 @@ impl Home {
         std::fs::read_to_string(self.config.join("config.toml")).ok()?.parse().ok()
     }
 
-    /// A path list from `config.toml`: a list of strings or one `:`-separated string. `~/` is the home directory.
+    /// A path list from `config.toml` (a list, or one `:`-separated string); `~/` is the home directory.
     fn config_paths(&self, key: &str) -> Vec<PathBuf> {
-        let Some(table) = self.config_table() else { return Vec::new() };
-        let raw: Vec<String> = match table.get(key) {
+        let v = self.config_table().and_then(|t| t.get(key).cloned());
+        let raw: Vec<String> = match &v {
             Some(toml::Value::String(s)) => s.split(':').map(str::to_string).collect(),
             Some(toml::Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
             _ => Vec::new(),
         };
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        raw.into_iter()
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        raw.iter()
             .filter(|s| !s.is_empty())
-            .map(|s| match (s.strip_prefix("~/"), &home) {
-                (Some(rest), Some(h)) => h.join(rest),
-                _ => PathBuf::from(s),
-            })
+            .map(|s| s.strip_prefix("~/").map_or_else(|| PathBuf::from(s), |r| home.join(r)))
             .collect()
-    }
-
-    /// The base a missing active profile is created from: `profile_auto_create` in `config.toml`,
-    /// default `minimal`; `"off"` turns it off.
-    pub fn profile_auto_create(&self) -> Option<String> {
-        let base = match self.config_table().and_then(|t| t.get("profile_auto_create").cloned()) {
-            Some(toml::Value::String(s)) => s,
-            Some(toml::Value::Boolean(false)) => return None,
-            _ => "minimal".to_string(),
-        };
-        Some(base).filter(|b| !b.is_empty() && b != "off" && b != "none")
     }
 
     /// Directories searched for `<name>/profile.toml`: `RITA_PROFILE_PATH`, `profile_path` in

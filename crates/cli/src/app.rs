@@ -28,6 +28,9 @@ pub fn builtins() -> Vec<Builtin> {
 
 /// An engine in this process. `external` is true only for the daemon and for tests of one plugin.
 pub fn engine(home: Home, external: bool, via: &'static str) -> Result<Engine, String> {
+    if let Some((name, file, base)) = crate::commands::profile::ensure_active(&home) {
+        eprintln!("rita: profile {name:?} was not found, so rita created {} from {base:?}. Fix: edit it, or add the directory that holds the real one to `profile_path` in config.toml.", file.display());
+    }
     let store = open_store(&home)?;
     let mut engine = Engine::new(home, store, builtins(), Options { profile: None, external, via });
     engine.asker = Some(Box::new(crate::commands::approvals::Modes));
