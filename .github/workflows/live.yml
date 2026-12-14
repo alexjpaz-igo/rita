@@ -1,9 +1,14 @@
 name: live
-# rita with a real model (tests/live). It costs money, so it never runs on pull requests: by hand
-# (Actions -> live -> Run workflow) only: day to day it runs locally with `make live`. DeepSeek is the default provider for CI.
-# Needs the secret DEEPSEEK_API_KEY (or ANTHROPIC_API_KEY for --provider anthropic) and the
+# rita with a real model (tests/live). It costs money, so it runs only when asked:
+# - by hand (Actions -> live -> Run workflow), DeepSeek by default;
+# - on a pull request that carries the `live-e2e` label AND was opened by alexjpaz-igo, with
+#   Anthropic (secret ANTHROPIC_API_KEY). It runs when the label is added and on each push while
+#   it is on; remove the label to stop. Anyone else's PR, or a fork's, never runs it.
+# Day to day it runs locally with `make live`. DeepSeek needs the secret DEEPSEEK_API_KEY and the
 # repository variable RITA_LIVE_MODEL (a model name from DeepSeek's Claude Code guide).
 on:
+  pull_request:
+    types: [labeled, synchronize, reopened]
   workflow_dispatch:
     inputs:
       provider:
@@ -16,19 +21,28 @@ permissions:
   contents: read
 
 concurrency:
-  group: live
-  cancel-in-progress: false
+  group: live-${{ github.event.pull_request.number || 'dispatch' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   live:
+    # A pull request runs only with the label, by the owner, from this repository (not a fork).
+    # `labeled` for another label is skipped too, so adding unrelated labels costs nothing.
+    if: >-
+      github.event_name == 'workflow_dispatch' || (
+        contains(github.event.pull_request.labels.*.name, 'live-e2e') &&
+        github.event.pull_request.user.login == 'alexjpaz-igo' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        (github.event.action != 'labeled' || github.event.label.name == 'live-e2e')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      PROVIDER: ${{ inputs.provider || 'deepseek' }}
+      PROVIDER: ${{ github.event_name == 'pull_request' && 'anthropic' || inputs.provider || 'deepseek' }}
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       # The model variable names a DeepSeek model; the Anthropic run uses the CLI's default.
-      RITA_LIVE_MODEL: ${{ (inputs.provider || 'deepseek') == 'deepseek' && vars.RITA_LIVE_MODEL || '' }}
+      RITA_LIVE_MODEL: ${{ github.event_name != 'pull_request' && (inputs.provider || 'deepseek') == 'deepseek' && vars.RITA_LIVE_MODEL || '' }}
     steps:
       - name: Key present?
         id: key
