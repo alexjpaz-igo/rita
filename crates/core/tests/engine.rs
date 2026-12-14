@@ -217,7 +217,15 @@ fn profile_cannot_loosen_core_and_an_invalid_profile_fails_closed() {
     let ls = e.handle(bash("ls"));
     assert_eq!((ls.decision.as_str(), ls.rule.as_str()), ("deny", "profile-invalid"));
     assert!(ls.reason.contains("cannot redefine") && ls.reason.contains("rita profile show"), "{}", ls.reason);
-    // Prompts are stopped too, but session events pass with an alert.
+    // The operator's prompt is never stopped: the denial reaches the agent as a warning.
+    let prompt = e.handle(Request::new(EventKind::Prompt, "s1", json!({"prompt": "fix the profile"})));
+    assert_eq!(prompt.decision, "allow");
+    assert!(
+        prompt.context.iter().any(|c| c.contains("profile-invalid") && c.contains("not blocked")),
+        "{:?}",
+        prompt.context
+    );
+    // Session events pass with an alert.
     let start = e.handle(Request::new(EventKind::SessionStart, "s1", json!({})));
     assert_eq!(start.decision, "allow");
     assert!(start.alerts.iter().any(|a| a.contains("invalid")));
@@ -506,7 +514,8 @@ fn budget_and_preflight() {
     assert_eq!((out.decision.as_str(), out.rule.as_str()), ("deny", "preflight-failed"));
     assert_eq!(e.handle(bash("ls")).decision, "allow");
 
-    // Spend past the cap stops the run with over_budget.
+    // Spend past the cap stops the run with over_budget: tool calls are denied, and the operator's
+    // prompt goes through with the reason as a warning.
     let row = rita_store::MeterRow {
         ts_ms: rita_core::util::now_ms(),
         model: "deep".into(),
@@ -514,9 +523,12 @@ fn budget_and_preflight() {
         ..Default::default()
     };
     e.store.meter_add(&row).unwrap();
-    let out = e.handle(prompt("carry on"));
+    let out = e.handle(bash("ls"));
     assert_eq!((out.decision.as_str(), out.rule.as_str()), ("deny", "over-budget"));
     assert!(out.reason.contains("over_budget"));
+    let out = e.handle(prompt("carry on"));
+    assert_eq!(out.decision, "allow");
+    assert!(out.context.iter().any(|c| c.contains("over_budget") && c.contains("not blocked")), "{:?}", out.context);
 }
 
 fn script_plugin(f: &Fixture, name: &str, kinds: &str, tier: &str, caps: &str, body: &str) {

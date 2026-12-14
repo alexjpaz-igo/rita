@@ -666,6 +666,10 @@ impl Engine {
         let warn_only =
             l.error.is_none() && l.profile.as_ref().and_then(|p| p.switch("enforcement")) == Some(Switch::Shadow);
 
+        // The operator's prompt is never blocked: refusing it locks the operator out of the session
+        // that would fix the cause. Its denials become warnings; tool calls still fail closed.
+        let warn_only = warn_only || req.event == EventKind::Prompt;
+
         // A hard deny is final; plugins cannot lift it, so they are not asked (in warn-only mode they
         // still are, so their warnings and context reach the agent).
         if warn_only || !acc.cands.iter().any(|c| c.grant.is_none()) {

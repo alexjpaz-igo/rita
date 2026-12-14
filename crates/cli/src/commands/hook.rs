@@ -94,7 +94,8 @@ pub fn decide(mut req: Request) -> Outcome {
             engine.flush();
             outcome
         }
-        Err(e) if req.event.blocking() => Outcome {
+        // The operator's prompt is never blocked, even with no store.
+        Err(e) if req.event.blocking() && req.event != EventKind::Prompt => Outcome {
             decision: "deny".into(),
             rule: "store-unavailable".into(),
             layer: "core".into(),
@@ -122,6 +123,11 @@ pub fn run(m: &ArgMatches) -> i32 {
     };
     let mut text = String::new();
     let _ = std::io::stdin().read_to_string(&mut text);
+    if let Some(why) = killed() {
+        // The escape hatch: rita steps aside entirely, nothing is evaluated or recorded.
+        eprintln!("rita is off ({why}); every hook is allowed. Fix: remove it to turn rita back on.");
+        return 0;
+    }
     let raw: Value = match serde_json::from_str(if text.trim().is_empty() { "{}" } else { &text }) {
         Ok(v) => v,
         Err(e) => {
@@ -133,7 +139,7 @@ pub fn run(m: &ArgMatches) -> i32 {
                 reason: format!("[rita core/bad-hook-payload] The hook payload is not JSON ({e}). Fix: check the adapter."),
                 ..Outcome::default()
             };
-            let blocking = EventKind::parse(hook).is_some_and(EventKind::blocking);
+            let blocking = EventKind::parse(hook).is_some_and(|e| e.blocking() && e != EventKind::Prompt);
             let outcome = if blocking { blocked } else { Outcome::allow() };
             return emit(&adapter.from_outcome(hook, &outcome));
         }
@@ -153,6 +159,28 @@ pub fn run(m: &ArgMatches) -> i32 {
         req.session = session;
     }
     emit(&adapter.from_outcome(hook, &decide(req)))
+}
+
+/// The kill switch, honoured only by a beta release: `RITA_KILL=1` in the agent's environment, or
+/// a file named `kill` in the operator's directory (`touch ~/.config/rita-operator/kill` from any
+/// terminal, no restart). A stable release or a dev build ignores both.
+fn killed() -> Option<String> {
+    let beta = std::env::current_exe().ok().and_then(|exe| crate::commands::update::installed(&exe)).map(|i| i.1);
+    kill_reason(beta == Some("beta"), std::env::var("RITA_KILL").ok().as_deref(), &kill_file())
+}
+
+fn kill_file() -> std::path::PathBuf {
+    rita_core::operator::token_path().with_file_name("kill")
+}
+
+fn kill_reason(beta: bool, env: Option<&str>, file: &std::path::Path) -> Option<String> {
+    if !beta {
+        return None;
+    }
+    if env.is_some_and(|v| !v.is_empty() && v != "0") {
+        return Some("RITA_KILL is set".into());
+    }
+    file.exists().then(|| format!("{} exists", file.display()))
 }
 
 /// The end of one turn, through the daemon or in this process when the daemon is down
@@ -180,4 +208,24 @@ fn emit(out: &HookOutput) -> i32 {
         eprintln!("{}", out.stderr);
     }
     out.exit_code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kill_reason;
+
+    #[test]
+    fn the_kill_switch_works_only_on_beta() {
+        let d = std::env::temp_dir().join(format!("rita-kill-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let file = d.join("kill");
+        assert_eq!(kill_reason(true, None, &file), None);
+        assert_eq!(kill_reason(true, Some("0"), &file), None);
+        assert!(kill_reason(true, Some("1"), &file).is_some());
+        assert_eq!(kill_reason(false, Some("1"), &file), None);
+        std::fs::write(&file, "").unwrap();
+        assert!(kill_reason(true, None, &file).is_some());
+        assert_eq!(kill_reason(false, None, &file), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }
