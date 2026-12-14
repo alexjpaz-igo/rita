@@ -851,6 +851,35 @@ const NO_CURL: &str = r#"{"id":"no-curl","tool":"^Bash$","field":"command","patt
 const NO_WGET: &str = r#"{"id":"no-wget","tool":"^Bash$","field":"command","pattern":"\\bwget\\b","decision":"deny","reason":"No downloads."}"#;
 
 #[test]
+fn turning_warn_only_on_is_a_loosening_that_waits_for_the_operator() {
+    let f = Fixture::new();
+    f.write("profiles/test/policy/p.json", &format!("{{\"rules\":[{NO_CURL}]}}"));
+    f.profile("[policy]\nfiles = [\"policy/p.json\"]\n");
+    let store: Arc<dyn Store> = Arc::new(SqliteStore::open(&f.dir.join("state/rita.db")).unwrap());
+    let e = configured(&f, store.clone());
+    assert_eq!(e.handle(bash("curl x")).decision, "deny");
+
+    f.profile("[policy]\nfiles = [\"policy/p.json\"]\n[switches]\nenforcement = \"shadow\"\n");
+    // A running engine keeps the policy in force; a cold start has none and denies. Neither lets the
+    // unapproved switch through.
+    e.reload();
+    assert_eq!(e.handle(bash("curl x")).decision, "deny");
+    let cold = configured(&f, store.clone());
+    let out = cold.handle(bash("ls"));
+    assert_eq!((out.decision.as_str(), out.rule.as_str()), ("deny", "profile-invalid"));
+    assert!(out.context.iter().all(|c| !c.contains("not blocked")), "{:?}", out.context);
+
+    // Approved, it applies: the deny becomes a warning.
+    let pending: Value = serde_json::from_str(&store.kv_get("core", "policy.pending").unwrap().unwrap()).unwrap();
+    store.kv_put("core", "policy.approved", &pending["facts"].to_string(), 0).unwrap();
+    store.kv_delete("core", "policy.pending").unwrap();
+    let approved = configured(&f, store.clone());
+    let out = approved.handle(bash("curl x"));
+    assert_eq!(out.decision, "allow");
+    assert!(out.context.iter().any(|c| c.contains("not blocked") && c.contains("no-curl")), "{:?}", out.context);
+}
+
+#[test]
 fn a_reload_that_loosens_waits_and_one_that_tightens_applies() {
     let f = Fixture::new();
     let rules = |list: &[&str]| f.write("profiles/test/policy/p.json", &format!("{{\"rules\":[{}]}}", list.join(",")));

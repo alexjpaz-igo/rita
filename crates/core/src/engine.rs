@@ -81,11 +81,18 @@ impl Loaded {
                 f.insert(format!("plugin {} required", e.manifest.name), "yes".into());
             }
         }
+        // Blocking is itself a restriction: a profile that does not switch warn-only on holds the fact
+        // `enforcement`, so turning warn-only on drops it (a loosening that waits) and turning it off
+        // adds it back (a tightening that applies).
+        let warn_only = self.profile.as_ref().and_then(|p| p.switch("enforcement")) == Some(Switch::Shadow);
+        if !warn_only {
+            f.insert("enforcement".into(), "enforce".into());
+        }
         let Some(p) = &self.profile else { return f };
         f.extend(
             p.switches
                 .iter()
-                .filter(|(_, v)| **v != Switch::Off)
+                .filter(|(k, v)| **v != Switch::Off && k.as_str() != "enforcement")
                 .map(|(k, v)| (format!("switch {k}"), v.as_str().into())),
         );
         f.extend(p.dials.iter().map(|(k, v)| (format!("dial {k}"), json!(v).to_string())));
@@ -654,7 +661,10 @@ impl Engine {
 
         // `enforcement = "shadow"` in the profile: every deny below is recorded and shown to the agent as
         // a warning, and nothing is blocked. A missing switch means enforce, as before.
-        let warn_only = l.profile.as_ref().and_then(|p| p.switch("enforcement")) == Some(Switch::Shadow);
+        // Only a profile that loaded cleanly can turn it on: a reload that is invalid, or a loosening
+        // that waits for the operator (turning warn-only on is one), must not take effect through it.
+        let warn_only =
+            l.error.is_none() && l.profile.as_ref().and_then(|p| p.switch("enforcement")) == Some(Switch::Shadow);
 
         // A hard deny is final; plugins cannot lift it, so they are not asked (in warn-only mode they
         // still are, so their warnings and context reach the agent).
