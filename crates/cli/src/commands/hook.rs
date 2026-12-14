@@ -158,7 +158,24 @@ pub fn run(m: &ArgMatches) -> i32 {
     if let Some(session) = run_session {
         req.session = session;
     }
-    emit(&adapter.from_outcome(hook, &decide(req)))
+    let mut outcome = decide(req);
+    add_reply_notice(&mut outcome);
+    emit(&adapter.from_outcome(hook, &outcome))
+}
+
+/// An ask answered by reply: the code goes to the person only (a notice), made here, after the
+/// decision was recorded, so neither the audit record nor the model's reason carries it.
+fn add_reply_notice(outcome: &mut Outcome) {
+    let Some(a) = outcome.approval.as_ref().filter(|a| a["mode"] == "reply") else { return };
+    let Some(id) = a["request"].as_str() else { return };
+    let Some(code) = crate::commands::approvals::reply_code(&app::home(), id) else { return };
+    let lasts = if a["scope"] == "session" { "for the rest of this session" } else { "for this one call" };
+    outcome.notice.push(format!(
+        "rita: {} wants grant {:?} ({}). To approve it {lasts}, send exactly:  approve {code}",
+        if outcome.rule.is_empty() { "a rule".to_string() } else { format!("rule {}", outcome.rule) },
+        outcome.grant,
+        outcome.reason.lines().next().unwrap_or_default().chars().take(120).collect::<String>(),
+    ));
 }
 
 /// The kill switch, honoured only by a beta release: `RITA_KILL=1` in the agent's environment, or

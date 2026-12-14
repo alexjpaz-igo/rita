@@ -122,7 +122,25 @@ channel plugin is on).
 - A headless agent (one with nobody at the keyboard) never gets `chat` or `auto` on a target with a
   production tag. rita treats an agent as interactive only when its runtime says so: Claude Code's
   terminal (`CLAUDE_CODE_ENTRYPOINT=cli`) or `RITA_AGENT_KIND=interactive`.
-- `chat` is not offered when Claude Code runs with permissions bypassed: its prompt may not reach a person.
+- When Claude Code runs with permissions bypassed (or in any mode with no permission prompt), `chat`
+  is answered by a reply instead of the prompt. rita shows you a one-time code as a Claude Code
+  `systemMessage`, which you see and the model does not, and you approve by sending exactly
+  `approve <code>` as your next message (several codes: `approve K7Q2XM A1B2C3`). The call is a
+  deny until then. The model's reason says a code was shown, never what it is.
+  - The code is an HMAC of the request id under `<state>/keys/reply.key`, made by the hook when it
+    prints the notice. It is not in the audit record, the outcome or `rita grant list`.
+  - Only a prompt that is exactly `approve <code>...` counts, and only in the session that asked.
+    A subagent's report, another session's message, a scheduled prompt or pasted text that quotes
+    the code approves nothing, because each one arrives with other text around it.
+  - A one-call approval closes once that call has run; the next ask gets a new code. With
+    `chat_scope = "session"` it lasts the session.
+  - What it does not protect against: Claude Code writes the notice into the session transcript
+    under `~/.claude/projects/`, and no rita rule stops an agent from reading that yet. Claude
+    Code also runs UserPromptSubmit for messages other sessions send, with no field saying who
+    typed them. A subagent's report arrives wrapped and never matches, but a peer session's
+    message that is exactly `approve <code>` would count. So an agent set on approving itself
+    could read the code from the transcript and have a peer send it. For a rule where that matters,
+    set its mode to `token`.
 - An ask that `chat` cannot answer is shown in Claude Code as a deny that says how to approve. Its
   own prompt is never offered then, so nobody can click it through.
 - Loosening policy (a standing change) needs the token. Only the operator's file can say otherwise,
