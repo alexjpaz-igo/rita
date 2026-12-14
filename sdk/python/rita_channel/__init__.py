@@ -11,4 +11,4 @@ Modules:
   conformance  the test suite every channel runs
 """
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
