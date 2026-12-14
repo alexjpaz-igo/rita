@@ -110,7 +110,7 @@ pub fn run(m: &ArgMatches) -> i32 {
 
 /// Set `profile = "<name>"` in config.toml: replace the top-level line, else add one at the top.
 /// Edits the text so comments and other keys stay as they are.
-fn set_active(home: &rita_core::util::Home, name: &str) -> Result<(), String> {
+pub fn set_active(home: &rita_core::util::Home, name: &str) -> Result<(), String> {
     let path = home.config.join("config.toml");
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let line = format!("profile = \"{name}\"");

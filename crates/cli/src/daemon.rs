@@ -137,8 +137,10 @@ fn handle(op: &str, request: &Value, engine: &Engine, tracker: &Tracker, agents:
             Err(e) => json!({"ok": false, "error": e}),
         },
         "agent" => agents.handle(request),
-        "ping" => json!({"ok": true, "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION"),
-                         "profile": engine.loaded().profile.as_ref().map(|p| p.name.clone())}),
+        "ping" => {
+            json!({"ok": true, "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION"), "build": env!("RITA_VERSION"),
+                         "profile": engine.loaded().profile.as_ref().map(|p| p.name.clone())})
+        }
         "reload" => {
             engine.reload();
             json!({"ok": true, "error": engine.loaded().error})
