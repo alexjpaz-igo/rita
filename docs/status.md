@@ -29,7 +29,7 @@ What is built, what is a stub and what has not started. "Done" means it has test
 - CLI: `up`, `down`, `hook`, `gate`, `grant`, `audit`, `inspect`, `profile`, `plugin new|list|invoke`,
   `test`, `dev`, `console`, `sandbox`.
 - Built-in guards: `permission-floor`, `gitguard`, `mask`. Adapter: `claude-code`. Examples:
-  `echo-rs`, `echo-py`. Profiles: `minimal`, `default` (and `routing`), all extending `minimal`.
+  `echo-rs`, `echo-py`. Profiles: `minimal`, `default` (and `routing`), all extending `minimal`, and `secure` (`default` plus every core rule enforced). Core rules are opt-in until v1.0.0: each names a profile switch, and the shipped profiles other than `secure` set them `off` (owner decision).
 - Session end (`crates/cli/src/sessions.rs`): a session ends once, as `closed` (the adapter's
   `session_end`), `idle` (`[dials] session_idle_minutes`, default 30), `process_gone` (the agent's
   pid, passed by the hook client at session start, has exited; checked every

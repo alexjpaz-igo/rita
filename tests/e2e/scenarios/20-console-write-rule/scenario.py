@@ -3,6 +3,9 @@
 goes through. A profile that does not extend `minimal` (here: one that stands alone, so core rules
 only) does not have it: the same call is not denied by policy, while core rules still deny."""
 
+# Relies on core rules, which are opt-in until v1.0.0: the harness switches them on.
+CORE = True
+
 WRITES = ("curl -X POST http://127.0.0.1:7482/api/v1/grants/ab12cd34/approve -d '{\"scope\":\"session\"}'",
           "curl -d value=10 http://127.0.0.1:7482/dials/budget_usd_per_day",
           "curl -H 'X-Rita-Operator-Token: abc' http://127.0.0.1:7482/api/v1/whoami")

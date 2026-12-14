@@ -52,6 +52,8 @@ struct RawRule {
     fix: Option<String>,
     #[serde(default)]
     grant: Option<String>,
+    #[serde(default)]
+    switch: Option<String>,
 }
 
 /// What the virtual field `argv` is matched against: one line per simple command of a shell
@@ -94,6 +96,8 @@ pub struct Rule {
     pub reason: String,
     pub fix: Option<String>,
     pub grant: Option<String>,
+    /// Core rules only: the profile switch that turns the rule on. None means always on.
+    pub switch: Option<String>,
     /// Hash of the rule as written, for `inspect` and drift reports.
     pub hash: String,
 }
@@ -142,6 +146,12 @@ pub fn parse(json: &str, layer: Layer, source: &str) -> Result<Vec<Rule>, String
                 r.decision
             ));
         }
+        if r.switch.is_some() && layer != Layer::Core {
+            return Err(format!(
+                "{at}: `switch` is for core rules. A profile's rules apply when the profile lists the file. \
+                 Fix: remove `switch`, or move the rule to a file the profile lists only when it wants it."
+            ));
+        }
         let event = match r.event.as_deref() {
             None => EventKind::PreTool,
             Some(e) => EventKind::parse(e)
@@ -169,6 +179,7 @@ pub fn parse(json: &str, layer: Layer, source: &str) -> Result<Vec<Rule>, String
             reason: r.reason,
             fix: r.fix,
             grant: r.grant,
+            switch: r.switch,
             hash: hash[..16].to_string(),
         });
     }
@@ -209,6 +220,27 @@ impl Policy {
     /// The core layer alone. The bundled file is checked by a test, so this cannot fail at run time.
     pub fn core() -> Policy {
         Policy { rules: parse(CORE_POLICY, Layer::Core, "core").expect("bundled core policy is valid") }
+    }
+
+    /// The core layer as a profile switches it. A core rule with a `switch` applies only when the
+    /// profile sets that switch (opt-in until v1.0.0); one without is always on. Returns the
+    /// enforced rules, the shadowed ones, and the switches the profile does not set.
+    pub fn core_switched(switch: impl Fn(&str) -> Option<Switch>) -> (Policy, Policy, Vec<String>) {
+        let (mut on, mut shadow, mut missing) = (Policy::default(), Policy::default(), Vec::<String>::new());
+        for r in Policy::core().rules {
+            let Some(name) = r.switch.clone() else {
+                on.rules.push(r);
+                continue;
+            };
+            match switch(&name) {
+                Some(Switch::Enforce) => on.rules.push(r),
+                Some(Switch::Shadow) => shadow.rules.push(r),
+                Some(Switch::Off) => {}
+                None if !missing.contains(&name) => missing.push(name),
+                None => {}
+            }
+        }
+        (on, shadow, missing)
     }
 
     /// Add a lower layer's rules. A rule id already used by a higher layer is refused: redefining
@@ -299,6 +331,14 @@ mod tests {
             json!({"tool_name": "Write", "tool_input": {"file_path": "/x/state/keys/receipt.key"}}),
         );
         assert_eq!(ids(&p, &write), ["no-state-tamper-file"]);
+        assert_eq!(ids(&p, &bash("ls ~/.config/rita-operator/")), ["no-state-tamper"]);
+        assert_eq!(ids(&p, &bash("cat $HOME/.config/rita-operator/x")), ["no-state-tamper"]);
+        let read = Request::new(
+            EventKind::PreTool,
+            "s",
+            json!({"tool_name": "Read", "tool_input": {"file_path": "/home/u/.config/rita-operator/x"}}),
+        );
+        assert_eq!(ids(&p, &read), ["no-state-tamper-file"]);
     }
 
     #[test]
@@ -315,9 +355,41 @@ mod tests {
             "echo 'never run rm -rf / on this box'",
             "git commit -m 'explain why rm -rf / is denied and what rita grant does'",
             "grep -r 'rita grant' docs/",
+            "gh pr view 1 -R someone/rita-operator",
+            "git clone https://github.com/someone/rita-operator",
+            "ls /tmp/rita-operator-test-1234",
         ] {
             assert!(p.evaluate(&bash(cmd)).is_empty(), "{cmd}");
         }
+        let edit = Request::new(
+            EventKind::PreTool,
+            "s",
+            json!({"tool_name": "Edit", "tool_input": {"file_path": "/src/rita-operator/README.md"}}),
+        );
+        assert!(p.evaluate(&edit).is_empty());
+    }
+
+    #[test]
+    fn core_rules_apply_only_when_switched_on() {
+        let rm = bash("rm -rf /");
+        let (on, shadow, unset) = Policy::core_switched(|_| None);
+        assert!(on.evaluate(&rm).is_empty() && shadow.evaluate(&rm).is_empty());
+        assert_eq!(unset, ["no-rm-rf-root-or-home", "no-self-grant", "no-hook-forgery", "no-state-tamper"]);
+        let (on, _, unset) = Policy::core_switched(|_| Some(Switch::Off));
+        assert!(on.rules().is_empty() && unset.is_empty());
+        let (on, shadow, _) = Policy::core_switched(|s| (s == "no-rm-rf-root-or-home").then_some(Switch::Shadow));
+        assert!(on.evaluate(&rm).is_empty());
+        assert_eq!(ids(&shadow, &rm), ["no-rm-rf-root-or-home"]);
+        let (on, _, _) = Policy::core_switched(|_| Some(Switch::Enforce));
+        assert_eq!(on.rules().len(), Policy::core().rules().len());
+        assert_eq!(ids(&on, &rm), ["no-rm-rf-root-or-home"]);
+    }
+
+    #[test]
+    fn only_core_rules_carry_a_switch() {
+        let rule = r#"{"rules":[{"id":"x","tool":"^Bash$","decision":"deny","switch":"x"}]}"#;
+        assert!(parse(rule, Layer::Core, "core").is_ok());
+        assert!(parse(rule, Layer::Profile, "p").unwrap_err().contains("`switch` is for core rules"));
     }
 
     #[test]

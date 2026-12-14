@@ -141,7 +141,7 @@ channel plugin is on).
 The operator token is a secret file in the operator's own directory (by default `~/.config/rita-operator/operator.token`). It is created the first time you run `rita grant list` in your own terminal.
 
 - Every write that loosens something must present it. The daemon checks it.
-- Core rules deny agents any read of that file, the grant command and the grant store.
+- Core rules deny agents any read of that file, the grant command and the grant store, under a profile that switches them on (`secure` does; they are opt-in until v1.0.0).
 - The console's write API (deciding a grant or a policy change, moving a dial, sending the token) is denied to an agent's shell by `no-console-write`, a rule of the `minimal` profile. Every profile that ships with rita extends `minimal`, so it is on by default. With no profile (core rules only), or a profile of your own that does not extend `minimal`, the rule is absent: copy it from `profiles/minimal/policy/minimal.json` into your profile's policy to keep it. The console still refuses any write without the operator token.
 - The grant command also requires a real terminal and refuses to run inside an agent session.
 

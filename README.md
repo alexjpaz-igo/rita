@@ -85,7 +85,7 @@ What a machine needs: [CONTRIBUTING.md](CONTRIBUTING.md). Details: [getting star
 
 ## What needs your approval
 
-rita's rules can only deny. When a rule names a *grant* (a scoped, time-boxed exception), the agent is paused and you are asked instead. Approving a grant, or loosening anything that stands, needs a real terminal and an operator token that core rules keep the agent from reading, so an agent cannot approve its own request. Grants last one session or at most 8 hours, then expire. See [approvals](docs/guide/approvals.md).
+rita's rules can only deny. When a rule names a *grant* (a scoped, time-boxed exception), the agent is paused and you are asked instead. Approving a grant, or loosening anything that stands, needs a real terminal and an operator token that core rules keep the agent from reading (under the `secure` profile: core rules are opt-in until v1.0.0), so an agent cannot approve its own request. Grants last one session or at most 8 hours, then expire. See [approvals](docs/guide/approvals.md).
 
 ![Blocked, pending, approved, expired](docs/diagrams/grant-flow.svg)
 

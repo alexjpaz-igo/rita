@@ -52,6 +52,11 @@
           "grant": {
             "type": "string",
             "description": "A grant the operator may issue; the rule then asks instead of denying."
+          },
+          "switch": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "description": "Core layer only: the profile switch that turns this rule on. Until v1.0.0 a core rule with a switch applies only when the active profile sets it to shadow or enforce."
           }
         }
       }

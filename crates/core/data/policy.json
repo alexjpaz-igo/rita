@@ -1,9 +1,10 @@
 {
   "version": 1,
-  "comment": "The core layer: always on, compiled into the binary, enforced with no profile, no plugin and no daemon. Lower layers can add rules, never remove or loosen these.",
+  "comment": "The core layer, compiled into the binary. Until v1.0.0 each rule is opt-in: it applies only when the active profile sets its `switch` (the `secure` profile enforces all of them). A rule without `switch` is always on. Lower layers can add rules, never remove or loosen these.",
   "rules": [
     {
       "id": "no-rm-rf-root-or-home",
+      "switch": "no-rm-rf-root-or-home",
       "tool": "^Bash$",
       "field": "argv",
       "pattern": "^rm\\s+(?:\\S+\\s+)*?(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\\s+(?:\\S+\\s+)*?(?:/|~|\\$HOME|\\$\\{HOME\\}|/home|/root|/etc|/usr|/var|/bin|/boot|/lib)/?\\*?(?:\\s|$)|^rm\\s+(?:\\S+\\s+)*?(?:/|~|\\$HOME|\\$\\{HOME\\}|/home|/root|/etc|/usr|/var|/bin|/boot|/lib)/?\\*?\\s+(?:\\S+\\s+)*?(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)(?:\\s|$)",
@@ -13,6 +14,7 @@
     },
     {
       "id": "no-self-grant",
+      "switch": "no-self-grant",
       "tool": "^Bash$",
       "field": "argv",
       "pattern": "^rita\\s+(?:--?[\\w-]+(?:[= ]\\S+)?\\s+)*(?:grant\\b|setup\\b|approvals\\s+set\\b|policy\\s+(?:approve|reject)\\b)",
@@ -22,6 +24,7 @@
     },
     {
       "id": "no-hook-forgery",
+      "switch": "no-hook-forgery",
       "tool": "^Bash$",
       "field": "argv",
       "pattern": "^rita\\s+(?:--?[\\w-]+(?:[= ]\\S+)?\\s+)*hook\\b",
@@ -31,17 +34,19 @@
     },
     {
       "id": "no-state-tamper",
+      "switch": "no-state-tamper",
       "tool": "^Bash$",
       "field": "command",
-      "pattern": "\\brita\\.db\\b|\\breceipt\\.key\\b|\\brita\\.sock\\b|\\boperator\\.token\\b|\\brita-operator\\b",
+      "pattern": "\\brita\\.db\\b|\\breceipt\\.key\\b|\\brita\\.sock\\b|\\boperator\\.token\\b|\\.config/rita-operator\\b",
       "decision": "deny",
       "reason": "The audit store, the receipt key, the daemon socket and the operator token belong to the core and the operator.",
       "fix": "Read the record with `rita audit` or `rita inspect` instead."
     },
     {
       "id": "no-state-tamper-file",
+      "switch": "no-state-tamper",
       "tool": "^(Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob)$",
-      "pattern": "rita\\.db(?:-wal|-shm)?\\b|receipt\\.key\\b|operator\\.token\\b|rita-operator\\b",
+      "pattern": "rita\\.db(?:-wal|-shm)?\\b|receipt\\.key\\b|operator\\.token\\b|\\.config/rita-operator\\b",
       "decision": "deny",
       "reason": "The audit store, the receipt key and the operator token belong to the core and the operator.",
       "fix": "Read the record with `rita audit` or `rita inspect` instead."

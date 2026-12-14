@@ -66,6 +66,7 @@ fail is itself a failure.
 | `96-turn-end` | Claude Code's `Stop` (`rita hook turn_end`) never blocks, writes one `turn_end` row, records an open chat ask denied at the end of the turn, leaves an allowed one alone, works with the daemon down, and is counted in the session summary |
 | `97-model-aliases` | A router's route is bound to the profile's `[aliases]` model (`route.model` and a context line, also in Claude Code); an unbound alias is said, with the fix |
 | `98-agent-model-binding` | A headless agent's `alias:triage` becomes the claude backend's `--model`; `--model` on start wins; unbound, the run is recorded crashed with the fix and `claude` never runs |
+| `99-core-opt-in` | Core rules are opt-in until v1.0.0: off with no profile (with an alert naming the switches) and under `minimal` and `default` (off out loud, no alert); the shipped `secure` profile enforces all four at the core layer, its real-path check included, and lets a repo named `rita-operator` through; `shadow` records `shadow_deny` at the core layer and allows |
 
 ## Deploy modes
 
@@ -101,7 +102,8 @@ runs it), `t.send(...)` (a raw request on the daemon socket), `t.audit()`, `t.in
 statuses, comments, merges) in a file that the `forge` and `gate` plugins use with `kind = "fake"`. `lib/console.py` runs `rita console` for a scenario and talks HTTP to it. `t.profile` sets
 the profile up as the operator would, so a change that loosens is approved on the way;
 `t.profile(..., approve=False)` only saves the files, as an agent could (`lib/policy_change.py`). Optional module settings: `MODES = ("minimal",)` to run in one
-mode, `DAEMON = False` to start with no daemon.
+mode, `DAEMON = False` to start with no daemon, `CORE = True` for a scenario that relies on core
+rules: they are opt-in until v1.0.0, so every profile the harness writes then switches them on.
 
 Test plugins live in `fixtures/plugins/<name>/` and are found through `RITA_PLUGIN_PATH`. A
 scenario that needs its own fixture adds a directory there.

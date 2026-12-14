@@ -15,7 +15,7 @@ Status and what is a stub: `docs/status.md`. Design: `docs/architecture.md`.
 | `crates/console` | HTTP console (loopback or this node's tailnet address). One file per route in `src/routes/` |
 | `sdk/rust`, `sdk/python` | Plugin SDKs (Python: standard library only) |
 | `plugins/<name>/` | One directory per plugin: `plugin.toml`, `README.md`, code, `scenarios/` |
-| `profiles/<name>/` | `profile.toml` and policy files. `minimal`, `default` |
+| `profiles/<name>/` | `profile.toml` and policy files. `minimal`, `default`, `secure` (core rules are opt-in until v1.0.0; `secure` enforces them) |
 | `orgs/<org>/` | Organisation modules. Only `example` lives on `main` |
 | `tests/e2e`, `tests/perf` | Scenario suite against the real binary; performance budgets and baseline |
 | `tools/` | CI ratchets and the scaffold check |

@@ -73,7 +73,7 @@ def section_loaded(s):
         chain = " -> ".join(p.get("chain") or [p.get("name", "")])
         out.append(f"- profile: `{p.get('name')}` (chain: {chain})")
     else:
-        out.append("- profile: none (core policy only, zero plugins)")
+        out.append("- profile: none (zero plugins; core rules off until a profile switches them on)")
     d = s.get("daemon", {})
     out.append(f"- daemon: {'up (pid %s)' % d.get('pid') if d.get('up') else 'down (hooks enforce core and profile policy in-process)'}")
     if s.get("error"):

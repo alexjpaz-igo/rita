@@ -2,6 +2,9 @@
 Either way the failure is on the record and the plugin is restarted for the next call."""
 import time
 
+# Relies on core rules, which are opt-in until v1.0.0: the harness switches them on.
+CORE = True
+
 PROFILE = '[plugins]\nenable = ["crasher"]\n{required}[switches]\ncrasher = "enforce"\n'
 
 

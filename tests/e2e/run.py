@@ -31,7 +31,7 @@ def load(path):
 
 
 def attempt(module, fn_name, mode):
-    t = harness.T(mode)
+    t = harness.T(mode, core=getattr(module, "CORE", False))
     try:
         if getattr(module, "DAEMON", True):
             t.up()

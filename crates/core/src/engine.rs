@@ -54,6 +54,8 @@ pub enum Answer {
 pub struct Loaded {
     pub profile: Option<Profile>,
     pub policy: Policy,
+    /// Core rules whose switch is `shadow`: evaluated and recorded, never applied.
+    pub core_shadow: Policy,
     pub plugins: Vec<Entry>,
     /// Enabled plugins whose switch is off: no process, no manifest read.
     pub off: Vec<String>,
@@ -195,6 +197,7 @@ impl Engine {
             loaded: RwLock::new(Arc::new(Loaded {
                 profile: None,
                 policy: Policy::core(),
+                core_shadow: Policy::default(),
                 plugins: Vec::new(),
                 off: Vec::new(),
                 alerts: Vec::new(),
@@ -234,7 +237,8 @@ impl Engine {
     fn load(&self) -> Loaded {
         let mut l = Loaded {
             profile: None,
-            policy: Policy::core(),
+            policy: Policy::default(),
+            core_shadow: Policy::default(),
             plugins: Vec::new(),
             off: Vec::new(),
             alerts: Vec::new(),
@@ -243,8 +247,20 @@ impl Engine {
         };
         let control = self.home.state.join("control-plane/policy.json");
         l.watch.push((control.clone(), None));
-        if let Some(name) = self.profile_name() {
-            match Profile::load(&name, &self.home) {
+        let profile = self.profile_name().map(|name| Profile::load(&name, &self.home));
+        let (core, core_shadow, unset) =
+            Policy::core_switched(|sw| profile.as_ref().and_then(|p| p.as_ref().ok()).and_then(|p| p.switch(sw)));
+        (l.policy, l.core_shadow) = (core, core_shadow);
+        if !unset.is_empty() {
+            l.alerts.push(format!(
+                "core rules are off because the profile does not switch them on (opt-in until v1.0.0): {}. Fix: set \
+                 each to \"enforce\" (or \"off\" to silence this) under [switches] in the profile, or use the \
+                 `secure` profile.",
+                unset.join(", ")
+            ));
+        }
+        if let Some(profile) = profile {
+            match profile {
                 Ok(profile) => {
                     l.watch.extend(profile.files.iter().map(|f| (f.clone(), None)));
                     if let Err(e) = self.load_profile_parts(&profile, &mut l) {
@@ -592,7 +608,14 @@ impl Engine {
             }
         }
 
-        if req.event == EventKind::PreTool {
+        // Core rules the profile shadows: recorded, never applied.
+        for rule in l.core_shadow.evaluate(&req) {
+            acc.shadow
+                .push(json!({"decision": "shadow_deny", "layer": "core", "rule": rule.id, "reason": rule.reason}));
+        }
+
+        let tamper = l.profile.as_ref().and_then(|p| p.switch("no-state-tamper")).unwrap_or(Switch::Off);
+        if req.event == EventKind::PreTool && tamper != Switch::Off {
             // The operator's directory and the state directory can be anywhere, so the fixed
             // file-name rules of the core layer are backed by the real paths.
             let text = req.tool_input().to_string();
@@ -600,14 +623,19 @@ impl Engine {
                 crate::operator::token_path().parent().map(|d| d.display().to_string()).unwrap_or_default();
             let state_dir = self.home.state.display().to_string();
             let named = |dir: &str| dir.len() > 1 && text.contains(dir);
-            if (named(&operator_dir) || named(&state_dir))
-                && !l.policy.evaluate(&req).iter().any(|r| r.id.starts_with("no-state-tamper"))
-            {
-                acc.cands.push(Candidate::core(
-                    "no-state-tamper",
-                    "The audit store, the receipt key, the daemon socket and the operator token belong to the core and the operator.".into(),
-                    "read the record with `rita audit` or `rita inspect` instead.",
-                ));
+            let by_rule = |p: &Policy| p.evaluate(&req).iter().any(|r| r.id.starts_with("no-state-tamper"));
+            let reason = "The audit store, the receipt key, the daemon socket and the operator token belong to the core and the operator.";
+            if (named(&operator_dir) || named(&state_dir)) && !by_rule(&l.policy) && !by_rule(&l.core_shadow) {
+                match tamper {
+                    Switch::Shadow => acc.shadow.push(
+                        json!({"decision": "shadow_deny", "layer": "core", "rule": "no-state-tamper", "reason": reason}),
+                    ),
+                    _ => acc.cands.push(Candidate::core(
+                        "no-state-tamper",
+                        reason.into(),
+                        "read the record with `rita audit` or `rita inspect` instead.",
+                    )),
+                }
             }
         }
 
@@ -758,7 +786,7 @@ impl Engine {
                 plugin: s["plugin"].as_str().unwrap_or_default().into(),
                 rule: s["rule"].as_str().unwrap_or_default().into(),
                 reason: s["reason"].as_str().unwrap_or_default().into(),
-                layer: "plugin".into(),
+                layer: s["layer"].as_str().unwrap_or("plugin").into(),
                 detail: s["detail"].to_string(),
                 ..base.clone()
             };
@@ -1078,6 +1106,7 @@ impl Engine {
         let core_only = Loaded {
             profile: None,
             policy: Policy::core(),
+            core_shadow: Policy::default(),
             plugins: Vec::new(),
             off: Vec::new(),
             alerts: Vec::new(),

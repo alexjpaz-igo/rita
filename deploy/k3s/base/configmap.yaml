@@ -9,7 +9,7 @@ data:
   profile.toml: |
     [profile]
     name = "deploy"
-    description = "Core policy plus the built-in permission floor and git guard"
+    description = "The built-in permission floor and git guard; core rules off (opt-in until v1.0.0)"
 
     [plugins]
     enable = ["permission-floor", "gitguard"]
@@ -18,3 +18,9 @@ data:
     [switches]
     permission-floor = "enforce"
     gitguard = "enforce"
+    # Core rules: opt-in until v1.0.0. "off" here says so out loud (a missing switch raises an
+    # alert); the `secure` profile sets them all to "enforce".
+    no-rm-rf-root-or-home = "off"
+    no-self-grant = "off"
+    no-hook-forgery = "off"
+    no-state-tamper = "off"

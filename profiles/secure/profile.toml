@@ -1,0 +1,14 @@
+# secure: everything enforced. `default` (and so `minimal`) plus every core rule: no recursive
+# delete of root or home, no self-granting, no forged hook events, and no touching the audit
+# store, receipt key, daemon socket, operator token or the operator's directory.
+# Use it for unattended agents and anything that runs without a person watching.
+[profile]
+name = "secure"
+extends = "default"
+description = "default plus every core rule enforced"
+
+[switches]
+no-rm-rf-root-or-home = "enforce"
+no-self-grant = "enforce"
+no-hook-forgery = "enforce"
+no-state-tamper = "enforce"

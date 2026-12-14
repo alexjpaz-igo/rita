@@ -10,9 +10,19 @@ A profile is a directory with a `profile.toml`. It says:
 - named targets (machines and clusters), with a credential handle for each. A handle is the name of a secret, never its value;
 - overrides for a particular device.
 
-A profile can `extend` another, so a team profile starts from `minimal` and adds to it. `main` ships two: `minimal`, and `default`, which adds the secret mask, stricter git rules, an ask for `sudo`, and a refusal to read credential files (`.env`, `~/.aws/credentials`, SSH private keys), because whatever an agent reads is sent to its model.
+A profile can `extend` another, so a team profile starts from `minimal` and adds to it. `main` ships `minimal`; `default`, which adds the secret mask, stricter git rules, an ask for `sudo`, and a refusal to read credential files (`.env`, `~/.aws/credentials`, SSH private keys), because whatever an agent reads is sent to its model; and `secure`, which is `default` with every core rule enforced.
 
-`minimal` adds to the core rules the built-in `permission-floor` and `gitguard` guards and two policy rules: `no-publish` (publishing a package asks for the `publish` grant) and `no-console-write` (an agent's shell cannot call the console's write routes or send the operator token). Every shipped profile extends `minimal`, so both are on by default. They are profile rules, not core ones: with no profile (`--profile none`, core rules only) neither applies, and a profile that does not extend `minimal` must add them itself (copy them from `profiles/minimal/policy/minimal.json`).
+**Core rules are opt-in until v1.0.0.** Each one has a switch of the same name: `no-rm-rf-root-or-home`, `no-self-grant` (the grant, setup, approvals and policy-approve commands), `no-hook-forgery` (`rita hook` from a tool call) and `no-state-tamper` (the audit store, receipt key, daemon socket, operator token and the operator's and state directories). A rule applies only when the profile sets its switch to `enforce` (or `shadow`, recorded and not applied). `minimal`, and so `default` and `routing`, set them `off`; a profile that leaves them unset gets an alert naming them. Use `secure` for unattended agents, or set the switches in your own profile:
+
+```toml
+[switches]
+no-rm-rf-root-or-home = "enforce"
+no-self-grant = "enforce"
+no-hook-forgery = "enforce"
+no-state-tamper = "enforce"
+```
+
+`minimal` has the built-in `permission-floor` and `gitguard` guards and two policy rules: `no-publish` (publishing a package asks for the `publish` grant) and `no-console-write` (an agent's shell cannot call the console's write routes or send the operator token). Every shipped profile extends `minimal`, so both are on by default. They are profile rules, not core ones: with no profile (`--profile none`) neither applies, and a profile that does not extend `minimal` must add them itself (copy them from `profiles/minimal/policy/minimal.json`).
 
 ```toml
 [profile]
@@ -38,7 +48,7 @@ Today plugins, switches, policy files and plugin config take effect. Dials, targ
 
 Settings are applied in this order: the core, each profile in the `extends` chain, device overrides, then the operator's local file.
 
-- **Policy only tightens.** A profile cannot remove a core rule. A device cannot remove a profile rule. A file that tries is refused with an error that names the line.
+- **Policy only tightens.** A profile cannot remove a core rule it inherits switched on: a child cannot set a switch lower than its parent. A device cannot remove a profile rule. A file that tries is refused with an error that names the line.
 - **Switches only tighten.** A child profile cannot move a feature from `enforce` back to `shadow` or `off`.
 - **Dials move within a range.** A dial can go either way, but only inside the range its parent allows.
 - **Every override is declared**, so it is possible to show what differs from upstream and why (the console's Rules page, planned).

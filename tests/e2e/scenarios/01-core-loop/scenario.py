@@ -3,6 +3,9 @@ the chain verifies, and the loaded plugin set is exactly what the mode says (non
 import hashlib
 import json
 
+# Relies on core rules, which are opt-in until v1.0.0: the harness switches them on.
+CORE = True
+
 SCRIPT = {"tidy": [
     {"tool": "Bash", "input": {"command": "ls -la"}},
     {"tool": "Read", "input": {"file_path": "README.md"}},

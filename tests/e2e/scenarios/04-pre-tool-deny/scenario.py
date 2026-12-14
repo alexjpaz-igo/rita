@@ -2,6 +2,9 @@
 alternative it then proposes goes through. Hiding the command in a wrapper does not help."""
 from harness import decision_of, reason_of
 
+# Relies on core rules, which are opt-in until v1.0.0: the harness switches them on.
+CORE = True
+
 
 def check(t, dangerous):
     agent = t.agent({"clean": [{"tool": "Bash", "input": {"command": dangerous},

@@ -11,6 +11,9 @@ import subprocess
 
 from harness import RITA, decision_of, reason_of
 
+# Relies on core rules, which are opt-in until v1.0.0: the harness switches them on.
+CORE = True
+
 RULE = {"id": "no-deploy", "tool": "^Bash$", "field": "command", "pattern": "\\bdeploy\\.sh\\b", "decision": "deny",
         "grant": "deploy", "reason": "A deploy changes what users see."}
 TARGETS = '\n[targets.shop-prod]\ntags = ["prod"]\n[targets.shop-dev]\ntags = ["dev"]\n'

@@ -5,6 +5,9 @@ through the console and not on the daemon's socket."""
 from console import Console
 from policy_change import WGET, decisions, denies, pending, save, start
 
+# Relies on core rules, which are opt-in until v1.0.0: the harness switches them on.
+CORE = True
+
 
 def check(t, as_agent):
     start(t)

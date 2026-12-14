@@ -43,13 +43,13 @@ pub fn run(m: &ArgMatches) -> i32 {
                 }
             }
             if active.is_none() {
-                println!("* none  (core only; set RITA_PROFILE or `profile = \"...\"` in {})", home.config.join("config.toml").display());
+                println!("* none  (core rules off until a profile switches them on; set RITA_PROFILE or `profile = \"...\"` in {})", home.config.join("config.toml").display());
             }
             0
         }
         Some(("show", sub)) => {
             let Some(name) = sub.get_one::<String>("name").cloned().or_else(|| home.active_profile()) else {
-                println!("no profile is active: core policy only, zero plugins.");
+                println!("no profile is active: zero plugins, and core rules are off (opt-in until v1.0.0; the `secure` profile enforces them).");
                 return 0;
             };
             let p = match Profile::load(&name, &home) {

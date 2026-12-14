@@ -1,5 +1,8 @@
 """Daemon down: the hook client evaluates in its own process and still enforces core policy, the
 profile's policy and the built-in guards. It records what it decided and brings the daemon back."""
+
+# Relies on core rules, which are opt-in until v1.0.0: the harness switches them on.
+CORE = True
 RULE = {"id": "no-prod-db", "tool": "^Bash$", "field": "command", "pattern": "\\bpsql\\b.*\\bprod\\b", "decision": "deny",
         "reason": "The production database is not for agents.", "fix": "Use the replica."}
 

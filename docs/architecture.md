@@ -65,8 +65,9 @@ applied: tool calls are denied until it is fixed. Changes are picked up without 
 
 The agent usually runs as the same OS user as the operator. So file permissions alone do not
 protect the audit store or the operator token. What stands in the way is: core policy denies tool
-calls that name those files or directories, the grant commands refuse without a terminal or with
-an agent marker, and every grant write needs the token. Running agents as a separate OS user turns
+calls that name those files or directories (under a profile that switches the core rules on: they
+are opt-in until v1.0.0, and the `secure` profile enforces all of them), the grant commands refuse
+without a terminal or with an agent marker, and every grant write needs the token. Running agents as a separate OS user turns
 the 0600 modes into a hard boundary; that is the recommended setup for unattended agents.
 Plugin capabilities (`network`, `writes`) are declared and shown by `rita inspect`, but plugin
 processes are not sandboxed yet (see `status.md`).

@@ -72,7 +72,7 @@ rita inspect                              # what is loaded, what it blocks, what
 | `rita audit` | Show the audit record; `rita audit verify` checks it has not been altered |
 | `rita gate <command>` | Ask whether a shell command may run (exit 0 allow, 2 deny, 3 ask) |
 | `rita console` | Serve the console on `127.0.0.1:7482`. No pages yet (phase 2) |
-| `--profile <name>` | On any command: use this profile; `none` means core rules only |
+| `--profile <name>` | On any command: use this profile; `none` means no profile: zero plugins, core rules off |
 
 Other make targets: `make test`, `make e2e`, `make perf`, `make lint`, `make fmt`.
 

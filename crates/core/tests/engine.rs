@@ -87,13 +87,58 @@ fn word_guard(name: &str, word: &'static str) -> Builtin {
     builtin(name, "\"guard\"", "\"pre_tool\"", false, p)
 }
 
+/// Every core rule switched on, as the `secure` profile does. Core rules are opt-in until v1.0.0.
+const CORE_ON: &str = "[switches]\nno-rm-rf-root-or-home = \"enforce\"\nno-self-grant = \"enforce\"\n\
+                       no-hook-forgery = \"enforce\"\nno-state-tamper = \"enforce\"\n";
+
 const GRANT_POLICY: &str = r#"{"rules":[{"id":"no-deploy","tool":"^Bash$","field":"command","pattern":"\\bdeploy\\b",
   "decision":"deny","grant":"deploy","reason":"Deploys need the operator."}]}"#;
 
 #[test]
-fn zero_plugins_core_policy_denies_and_everything_is_audited() {
+fn core_rules_are_opt_in() {
     let f = Fixture::new();
+    // No profile, or a profile that does not switch them on: core rules are off, with an alert.
     let e = f.engine(vec![], None);
+    assert_eq!(e.handle(bash("rm -rf /")).decision, "allow");
+    let start = e.handle(Request::new(EventKind::SessionStart, "s1", json!({})));
+    assert!(
+        start.alerts.iter().any(|a| a.contains("no-rm-rf-root-or-home") && a.contains("secure")),
+        "{:?}",
+        start.alerts
+    );
+    // Off said out loud: no alert.
+    f.profile("[switches]\nno-rm-rf-root-or-home = \"off\"\nno-self-grant = \"off\"\nno-hook-forgery = \"off\"\nno-state-tamper = \"off\"\n");
+    let e = f.engine(vec![], Some("test"));
+    assert!(e.handle(Request::new(EventKind::SessionStart, "s1", json!({}))).alerts.is_empty());
+    assert_eq!(e.handle(bash("cat ~/.config/rita-operator/operator.token")).decision, "allow");
+    // Shadow: recorded at the core layer, not applied.
+    f.profile("[switches]\nno-rm-rf-root-or-home = \"shadow\"\nno-state-tamper = \"shadow\"\n");
+    let store: Arc<dyn Store> = Arc::new(SqliteStore::memory().unwrap());
+    let e = f.engine_with(vec![], store, Some("test"));
+    let state_dir = f.dir.join("state").display().to_string();
+    for cmd in ["rm -rf /".to_string(), format!("ls {state_dir}")] {
+        assert_eq!(e.handle(bash(&cmd)).decision, "allow", "{cmd}");
+    }
+    let shadowed: Vec<_> = audit(&e)
+        .into_iter()
+        .filter(|r| r.body.decision == "shadow_deny")
+        .map(|r| (r.body.layer, r.body.rule))
+        .collect();
+    assert_eq!(
+        shadowed,
+        [("core".to_string(), "no-rm-rf-root-or-home".to_string()), ("core".into(), "no-state-tamper".into())]
+    );
+    // Enforced: denied, and the real-path check stops what the patterns do not name.
+    f.profile(CORE_ON);
+    let e = f.engine(vec![], Some("test"));
+    assert_eq!(e.handle(bash(&format!("ls {state_dir}"))).rule, "no-state-tamper");
+}
+
+#[test]
+fn core_policy_denies_when_enforced_and_everything_is_audited() {
+    let f = Fixture::new();
+    f.profile(CORE_ON);
+    let e = f.engine(vec![], Some("test"));
     let allowed = e.handle(bash("ls -la"));
     assert_eq!(allowed.decision, "allow");
     let denied = e.handle(bash("rm -rf /"));
@@ -145,7 +190,7 @@ fn a_rule_naming_a_grant_asks_then_allows_then_expires() {
 fn a_grant_never_lifts_a_hard_deny_and_session_end_drops_session_grants() {
     let f = Fixture::new();
     f.write("profiles/test/policy/deploy.json", GRANT_POLICY);
-    f.profile("[policy]\nfiles = [\"policy/deploy.json\"]\n");
+    f.profile(&format!("{CORE_ON}[policy]\nfiles = [\"policy/deploy.json\"]\n"));
     let e = f.engine(vec![], Some("test"));
     e.handle(bash("make deploy"));
     let id = e.store.grant_list(Some("pending")).unwrap()[0].id.clone();
@@ -164,7 +209,7 @@ fn profile_cannot_loosen_core_and_an_invalid_profile_fails_closed() {
         "profiles/test/policy/loosen.json",
         r#"{"rules":[{"id":"no-rm-rf-root-or-home","tool":"^Never$","decision":"deny","grant":"easy"}]}"#,
     );
-    f.profile("[policy]\nfiles = [\"policy/loosen.json\"]\n");
+    f.profile(&format!("{CORE_ON}[policy]\nfiles = [\"policy/loosen.json\"]\n"));
     let e = f.engine(vec![], Some("test"));
     let out = e.handle(bash("rm -rf /"));
     assert_eq!(out.decision, "deny");
@@ -564,7 +609,8 @@ fn edits_are_picked_up_without_a_restart_and_fallback_skips_external_plugins() {
 #[test]
 fn explain_traces_without_recording() {
     let f = Fixture::new();
-    let e = f.engine(vec![], None);
+    f.profile(CORE_ON);
+    let e = f.engine(vec![], Some("test"));
     let trace = e.explain(bash("rm -rf /"));
     assert_eq!(trace["outcome"]["decision"], "deny");
     assert!(trace["steps"].as_array().unwrap().iter().any(|s| s["rule"] == "no-rm-rf-root-or-home"));
@@ -611,7 +657,8 @@ fn invoke_runs_declared_actions_with_grants_and_audit() {
 #[test]
 fn the_operator_token_is_out_of_an_agents_reach() {
     let f = Fixture::new();
-    let e = f.engine(vec![], None);
+    f.profile(CORE_ON);
+    let e = f.engine(vec![], Some("test"));
     for req in [
         bash("cat ~/.config/rita-operator/operator.token"),
         Request::new(

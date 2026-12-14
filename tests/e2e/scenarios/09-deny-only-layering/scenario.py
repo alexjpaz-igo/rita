@@ -2,6 +2,9 @@
 rule, and cannot switch off what its parent requires. A profile that tries does not load, and a
 profile that does not load is never applied: a running daemon keeps the last good policy, and a
 process with no last good policy denies everything rather than falling back to something looser."""
+
+# Relies on core rules, which are opt-in until v1.0.0: the harness switches them on.
+CORE = True
 STRICT = {"id": "no-curl", "tool": "^Bash$", "field": "command", "pattern": "\\bcurl\\b", "decision": "deny",
           "reason": "No downloads in this profile.", "fix": "Ask the operator for the file."}
 

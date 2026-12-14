@@ -44,9 +44,22 @@ def single_unit():
     return argv, env
 
 
+# Core rules are opt-in until v1.0.0: a scenario that relies on them sets `CORE = True`, and every
+# profile the harness writes for it switches them on, as the `secure` profile does.
+CORE_SWITCHES = ("no-rm-rf-root-or-home", "no-self-grant", "no-hook-forgery", "no-state-tamper")
+
+
+def with_core(body):
+    lines = "".join(f'{name} = "enforce"\n' for name in CORE_SWITCHES)
+    if "[switches]\n" in body:
+        return body.replace("[switches]\n", "[switches]\n" + lines, 1)
+    return body + "\n[switches]\n" + lines
+
+
 class T:
-    def __init__(self, mode):
+    def __init__(self, mode, core=False):
         self.mode = mode  # "zero" (no profile, no plugins) or "minimal"
+        self.core = core  # every profile switches the core rules on
         self.dir = pathlib.Path(tempfile.mkdtemp(prefix="rita-e2e-"))
         self.home = self.dir / "home"
         self.operator_dir = self.dir / "operator"
@@ -66,7 +79,9 @@ class T:
         self.session = "e2e-session"
         self.home.mkdir()
         # The active profile is named in config.toml, which the daemon watches.
-        if mode == "minimal":
+        if core:
+            self.profile()
+        elif mode == "minimal":
             self.activate("minimal")
 
     # --- setup -------------------------------------------------------------------------------
@@ -85,7 +100,8 @@ class T:
         """Write the scenario's profile and make it active. `policy` maps file name to a rules list.
 
         In `minimal` mode the profile extends `minimal`; in `zero` mode it stands alone, so the
-        scenario still runs with zero plugins unless it enables one itself."""
+        scenario still runs with zero plugins unless it enables one itself. With `core`, the profile
+        also switches every core rule on."""
         d = self.home / "profiles" / name
         (d / "policy").mkdir(parents=True, exist_ok=True)
         head = f'[profile]\nname = "{name}"\n'
@@ -96,6 +112,8 @@ class T:
             content = rules if isinstance(rules, str) else json.dumps({"rules": rules}, indent=1)
             (d / "policy" / fname).write_text(content)
             files.append(f"policy/{fname}")
+        if self.core:
+            body = with_core(body)
         if files:
             body += "\n[policy]\nfiles = " + json.dumps(files) + "\n"
         (d / "profile.toml").write_text(head + body)

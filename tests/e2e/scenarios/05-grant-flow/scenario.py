@@ -2,6 +2,9 @@
 can approve; the grant is scoped and time-boxed; when it ends the rule asks again."""
 import time
 
+# Relies on core rules, which are opt-in until v1.0.0: the harness switches them on.
+CORE = True
+
 RULE = {"id": "no-deploy", "tool": "^Bash$", "field": "command", "pattern": "\\bdeploy\\.sh\\b", "decision": "deny",
         "grant": "deploy", "reason": "A deploy changes what users see."}
 CALL = "./deploy.sh staging"
