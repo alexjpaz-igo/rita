@@ -165,7 +165,9 @@ pub fn run(m: &ArgMatches) -> i32 {
 /// a file named `kill` in the operator's directory (`touch ~/.config/rita-operator/kill` from any
 /// terminal, no restart). A stable release or a dev build ignores both.
 fn killed() -> Option<String> {
-    let beta = std::env::current_exe().ok().and_then(|exe| crate::commands::update::installed(&exe)).map(|i| i.1);
+    // Through the `~/.local/bin/rita` link to the install, as `rita update` reads it.
+    let exe = std::env::current_exe().and_then(|p| p.canonicalize()).ok();
+    let beta = exe.and_then(|exe| crate::commands::update::installed(&exe)).map(|i| i.1);
     kill_reason(beta == Some("beta"), std::env::var("RITA_KILL").ok().as_deref(), &kill_file())
 }
 
