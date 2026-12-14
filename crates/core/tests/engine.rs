@@ -253,6 +253,54 @@ fn plugin_guard_denies_only_when_enforced() {
 }
 
 #[test]
+fn warn_only_profile_records_and_warns_but_never_blocks() {
+    let f = Fixture::new();
+    f.write("profiles/test/policy/deploy.json", GRANT_POLICY);
+    let body = format!(
+        "[plugins]\nenable = [\"words\"]\n{CORE_ON}words = \"enforce\"\nenforcement = \"shadow\"\n\
+         [policy]\nfiles = [\"policy/deploy.json\"]\n"
+    );
+    f.profile(&body);
+    let e = f.engine(vec![word_guard("words", "zebra")], Some("test"));
+
+    // A core hard deny, a profile rule that names a grant, and an enforced plugin guard: each is allowed,
+    // with a warning that names the rule and its fix.
+    let core = e.handle(bash("rm -rf /"));
+    assert_eq!(core.decision, "allow");
+    assert!(
+        core.context.iter().any(|c| c.contains("not blocked") && c.contains("[rita core/no-rm-rf-root-or-home]")),
+        "{:?}",
+        core.context
+    );
+    let ask = e.handle(bash("make deploy"));
+    assert_eq!(ask.decision, "allow");
+    assert!(ask.context.iter().any(|c| c.contains("[rita profile/no-deploy] Deploys need the operator.")));
+    assert!(e.store.grant_list(Some("pending")).unwrap().is_empty(), "warn-only asks for no grant");
+    let plugin = e.handle(bash("echo zebra"));
+    assert_eq!(plugin.decision, "allow");
+    assert!(plugin
+        .context
+        .iter()
+        .any(|c| c.contains("[rita plugin:words/no-word]") && c.contains("Fix: leave the word out.")));
+
+    // Nothing to warn about: no warning.
+    assert!(e.handle(bash("ls")).context.iter().all(|c| !c.contains("rita warning")));
+
+    let rows = audit(&e);
+    let shadowed: Vec<_> =
+        rows.iter().filter(|r| r.body.decision == "shadow_deny").map(|r| r.body.rule.as_str()).collect();
+    assert_eq!(shadowed, ["no-rm-rf-root-or-home", "no-deploy", "no-word"]);
+    assert!(rows.iter().all(|r| r.body.decision != "deny" && r.body.decision != "ask"));
+
+    // The same profile without the switch enforces, as before.
+    f.profile(&body.replace("enforcement = \"shadow\"\n", ""));
+    let strict = f.engine(vec![word_guard("words", "zebra")], Some("test"));
+    assert_eq!(strict.handle(bash("rm -rf /")).decision, "deny");
+    assert_eq!(strict.handle(bash("make deploy")).decision, "ask");
+    assert_eq!(strict.handle(bash("echo zebra")).decision, "deny");
+}
+
+#[test]
 fn required_plugin_crash_denies_and_optional_crash_is_no_opinion() {
     let crashing = |name: &str, required: bool| {
         let mut p = Handlers::new(name);

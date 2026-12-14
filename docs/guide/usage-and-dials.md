@@ -36,10 +36,19 @@ Every feature has one switch with three settings.
 | Setting | Meaning |
 | --- | --- |
 | `off` | Not called. A missing setting means off, with an alert |
-| `shadow` | Called and recorded, but its answer is not applied |
+| `shadow` | Called and recorded, but its answer is not applied; a deny it would have made reaches the agent as a warning |
 | `enforce` | Its answer is applied |
 
 A child profile can move a switch towards `enforce`, never back.
+
+### Warn-only: `enforcement`
+
+`enforcement` is the switch over every deny, from any layer: core rules, the profile's and the control plane's policy, plugin guards, the budget, preflight. Under `shadow`, nothing is blocked and nothing waits for a grant: each deny is recorded as a `shadow_deny` row and shown to the agent as a warning (`rita warning (shadow, not blocked): [rita <layer>/<rule>] <reason> Fix: <fix>`), on `pre_tool` and `prompt` events. A missing switch means `enforce`, so a profile that never names it behaves as before. Like any switch, a child can tighten it (`enforcement = "enforce"` under a warn-only parent) but not loosen it. A profile whose `profile.toml` cannot be read still denies, because its switches are unknown; one whose policy or plugin files fail to load warns instead (`profile-invalid`).
+
+```toml
+[switches]
+enforcement = "shadow"   # warn, never block; a child profile can set "enforce"
+```
 
 ## Dials
 

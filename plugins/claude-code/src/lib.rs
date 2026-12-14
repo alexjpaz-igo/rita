@@ -97,8 +97,10 @@ impl Adapter for ClaudeCode {
             }
             _ => {}
         }
-        // Claude Code takes extra context on these events only.
-        let takes_context = matches!(e, EventKind::SessionStart | EventKind::Prompt | EventKind::PostTool);
+        // Claude Code takes extra context on these events only. On `pre_tool` it carries the warnings
+        // of a profile in warn-only mode (`enforcement = "shadow"`).
+        let takes_context =
+            matches!(e, EventKind::SessionStart | EventKind::Prompt | EventKind::PreTool | EventKind::PostTool);
         if takes_context && !context.is_empty() {
             specific["additionalContext"] = json!(context);
         }
@@ -189,6 +191,9 @@ mod tests {
         let with = Outcome { decision: "allow".into(), context: vec!["a".into(), "b".into()], ..Outcome::default() };
         assert_eq!(out("session_start", &with)["hookSpecificOutput"]["additionalContext"], "a\n\nb");
         assert_eq!(out("prompt", &with)["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
-        assert_eq!(out("pre_tool", &with), Value::Null);
+        // A warn-only profile's warnings reach the agent before the tool runs, and the call goes ahead.
+        let warned = out("pre_tool", &with);
+        assert_eq!(warned["hookSpecificOutput"]["additionalContext"], "a\n\nb");
+        assert_eq!(warned["hookSpecificOutput"]["permissionDecision"], Value::Null);
     }
 }

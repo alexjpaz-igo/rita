@@ -652,8 +652,13 @@ impl Engine {
             });
         }
 
-        // A hard deny is final; plugins cannot lift it, so they are not asked.
-        if !acc.cands.iter().any(|c| c.grant.is_none()) {
+        // `enforcement = "shadow"` in the profile: every deny below is recorded and shown to the agent as
+        // a warning, and nothing is blocked. A missing switch means enforce, as before.
+        let warn_only = l.profile.as_ref().and_then(|p| p.switch("enforcement")) == Some(Switch::Shadow);
+
+        // A hard deny is final; plugins cannot lift it, so they are not asked (in warn-only mode they
+        // still are, so their warnings and context reach the agent).
+        if warn_only || !acc.cands.iter().any(|c| c.grant.is_none()) {
             let subscribers: Vec<&Entry> = l
                 .plugins
                 .iter()
@@ -682,7 +687,43 @@ impl Engine {
             }
         }
 
-        let Acc { cands, shadow, failures, plugin_us, routed } = acc;
+        let Acc { mut cands, mut shadow, failures, plugin_us, routed } = acc;
+        if warn_only {
+            for c in cands.drain(..) {
+                let mut row = json!({"decision": "shadow_deny", "layer": c.layer.as_str(), "rule": c.rule.clone(),
+                                     "reason": c.reason.clone(), "label": c.label()});
+                if !c.plugin.is_empty() {
+                    row["plugin"] = json!(c.plugin);
+                }
+                if let Some(fix) = &c.fix {
+                    row["fix"] = json!(fix);
+                }
+                if let Some(grant) = &c.grant {
+                    row["grant"] = json!(grant);
+                }
+                shadow.push(row);
+            }
+        }
+        // A shadowed deny is a warning for the agent: what would have been stopped, and why.
+        if blocking {
+            for s in shadow.iter().filter(|s| s["decision"] == "shadow_deny") {
+                let label = match (s["label"].as_str(), s["plugin"].as_str()) {
+                    (Some(l), _) => l.to_string(),
+                    (None, Some(p)) => format!("[rita plugin:{p}/{}]", s["rule"].as_str().unwrap_or_default()),
+                    (None, None) => format!(
+                        "[rita {}/{}]",
+                        s["layer"].as_str().unwrap_or("core"),
+                        s["rule"].as_str().unwrap_or_default()
+                    ),
+                };
+                let mut text =
+                    format!("rita warning (shadow, not blocked): {label} {}", s["reason"].as_str().unwrap_or_default());
+                if let Some(fix) = s["fix"].as_str() {
+                    text.push_str(&format!(" Fix: {fix}"));
+                }
+                out.context.push(text);
+            }
+        }
         // Decide: the strictest answer wins.
         let mut audit_decision = "allow";
         let mut decided: Option<&Candidate> = None;
