@@ -85,6 +85,8 @@ rita approvals set tag:prod token          # production targets: the token only
 rita approvals set rule:no-sudo deny       # never approve sudo here
 rita approvals set agent:headless token    # agents with nobody at the keyboard
 rita approvals set chat_scope session
+rita approvals set policy_change chat token   # approve a policy change in chat, with a code
+rita approvals set chat_phrase on             # development only: "approve" answers (see below)
 ```
 
 A profile can carry the same settings, so a team can share them:
@@ -146,6 +148,11 @@ channel plugin is on).
 - Loosening policy (a standing change) needs the token. Only the operator's file can say otherwise,
   with `[approvals.policy_change] modes = [...]`, and only `rita approvals set policy_change ...`
   writes that: on your terminal, with the token. A profile that sets it is ignored, with a warning.
+  With `chat` among those modes, a waiting change is offered in chat: the first prompt of each
+  session shows you a one-time code for it (a `systemMessage`, with the first lines of the diff),
+  and sending exactly `approve <code>` applies it, as `rita policy approve <id>` would. The audit
+  row says `by chat:reply`. Only a session that was shown the code can use it, and it carries the
+  same caveats as a grant's reply code (above). New sandbox paths still need `rita policy approve`.
 - A profile edit that changes `[approvals]` or a target's tags is itself a standing change: it is
   not applied until you approve it (`rita policy approve`), whichever way it moves the mode.
 - Agents cannot change any of this: `rita setup` and `rita approvals set` refuse inside an agent
@@ -153,6 +160,45 @@ channel plugin is on).
   which agents' tools cannot read or write.
 
 `rita inspect --explain <seq>` shows which modes could answer a recorded ask and which one did.
+
+### A plain phrase, for development (`chat_phrase`)
+
+Typing a code for every ask is the safe default. While you develop on your own machine you can
+turn on a shortcut instead:
+
+```sh
+rita approvals set chat_phrase on    # in your own terminal; `off` or `unset` turns it off again
+```
+
+With it on, a prompt that is exactly one of these phrases approves at once every waiting ask in
+that session that a reply could answer, plus the waiting policy change when `policy_change`
+accepts `chat`:
+
+`approve`, `approved`, `i approve`, `yes, approve`, `approve all`, `i approve the grant`,
+`i approve the policy`, `i approve of the grant`, `i approve of the policy`
+
+Case does not matter, and a trailing `.` or `!` is allowed. Anything else, such as `approve it`,
+`please approve` or the phrase with more text, is an ordinary prompt. The notice for an ask the
+phrase may answer ends with `(or just: approve)`. The code keeps working alongside it.
+
+What the phrase never does:
+
+- It never approves an ask on a target with a production tag. Those still need the code (or the
+  token).
+- It never answers in a headless session, where nobody is at the keyboard. The code is still
+  required there.
+- It never approves an ask that `chat` cannot answer (a token-only rule, a `deny`).
+- It cannot be set by a profile. Only `rita approvals set chat_phrase` writes it, to the operator
+  file, from your terminal with the token, and never inside an agent session. A profile that sets
+  `chat_phrase` is ignored, with a warning in `rita approvals show`.
+
+The guarantee is weaker than the code, and that is why it is off by default. A code proves the
+person saw this ask's notice. The phrase only proves that a prompt in that session said
+`approve`. Claude Code runs UserPromptSubmit for messages other sessions send, so a peer session's
+message that is exactly `approve` would count, and so would a scheduled prompt that says it. Use it
+on a machine and in sessions where that is acceptable, and turn it off when you are done.
+`rita approvals show` prints whether it is on, and the audit row of each approval it gave says
+`chat:phrase`.
 
 ## The operator token
 

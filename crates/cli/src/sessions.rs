@@ -215,9 +215,14 @@ impl Tracker {
             return self.end(engine, &req.session.clone(), "closed", req.input);
         }
         self.observe(&*engine.store, &req);
+        let offer = matches!(req.event, EventKind::Prompt | EventKind::SessionStart);
+        let (session, kind) = (req.session.clone(), req.input["agent_kind"].as_str().unwrap_or("headless").to_string());
         let mut out = engine.handle(req);
         crate::app::bind_route(engine, &mut out);
         out.context.extend(said);
+        if offer && !out.is_deny() {
+            crate::commands::approvals::offer_policy(engine, &session, &kind, &mut out);
+        }
         out
     }
 
