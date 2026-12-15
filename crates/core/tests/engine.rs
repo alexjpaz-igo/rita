@@ -308,6 +308,36 @@ fn warn_only_profile_records_and_warns_but_never_blocks() {
     assert_eq!(strict.handle(bash("echo zebra")).decision, "deny");
 }
 
+/// Answers every grant on its own, as the `auto` approval mode does.
+struct AutoAsker;
+impl rita_core::Asker for AutoAsker {
+    fn ask(&self, _: &Engine, _: &Request, _: &str, _: &str, _: &str, dry: bool) -> rita_core::Answer {
+        assert!(dry, "warn-only asks the approval mode dry");
+        rita_core::Answer::Allow(json!({"mode": "auto"}))
+    }
+}
+
+#[test]
+fn warn_only_says_nothing_about_a_stop_the_approval_mode_or_a_grant_lifts() {
+    let f = Fixture::new();
+    f.write("profiles/test/policy/deploy.json", GRANT_POLICY);
+    f.profile(&format!("{CORE_ON}enforcement = \"shadow\"\n[policy]\nfiles = [\"policy/deploy.json\"]\n"));
+
+    // An approval mode that answers on its own: allowed, and no warning that it needs the operator.
+    let mut e = f.engine(vec![], Some("test"));
+    e.asker = Some(Box::new(AutoAsker));
+    let auto = e.handle(bash("make deploy"));
+    assert_eq!(auto.decision, "allow");
+    assert!(auto.context.iter().all(|c| !c.contains("rita warning")), "{:?}", auto.context);
+    // A hard deny still warns: no mode lifts it.
+    assert!(e.handle(bash("rm -rf /")).context.iter().any(|c| c.contains("rita warning")));
+    assert!(e.store.grant_list(Some("pending")).unwrap().is_empty(), "the dry ask opens no request");
+
+    // Without an asker the grant would still be needed: a warning.
+    let e = f.engine(vec![], Some("test"));
+    assert!(e.handle(bash("make deploy")).context.iter().any(|c| c.contains("[rita profile/no-deploy]")));
+}
+
 #[test]
 fn required_plugin_crash_denies_and_optional_crash_is_no_opinion() {
     let crashing = |name: &str, required: bool| {
