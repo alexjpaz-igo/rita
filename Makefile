@@ -104,7 +104,7 @@ endif
 check: lint test scaffold e2e perf size ## Everything CI runs.
 	@echo "check: ok"
 
-live: build ## Opt-in, costs money: a real model through rita (tests/live). DEEPSEEK_API_KEY or ANTHROPIC_API_KEY.
+live: build ## Opt-in, costs money: a real model through rita (tests/live). DEEPSEEK_API_KEY or ANTHROPIC_API_KEY; LIVE="--agent pi" for pi.
 	$(PY) tests/live/run.py $(LIVE)
 
 quick: lint test ## The inner loop: lint and tests, no scaffold, e2e or perf. Pair with `make e2e E2E=<name>`.
