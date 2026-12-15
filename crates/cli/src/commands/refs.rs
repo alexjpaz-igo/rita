@@ -653,7 +653,8 @@ fn retired_uses(targets: &[(String, PathBuf)], w: &World) -> Vec<Ref> {
 
 fn tool_status(r: &mut Ref, w: &World) {
     let last_seen = w.seen.iter().filter(|(t, _)| overlaps(&r.value, t)).map(|(_, ts)| *ts).max();
-    let last_missed = w.missed.iter().filter(|(t, _)| overlaps(&r.value, t) && !t.ends_with('*')).map(|(_, ts)| *ts).max();
+    // A miss is one tool name; it fails a reference to that name, not a server pattern that covers it.
+    let last_missed = w.missed.iter().filter(|(t, _)| !r.value.ends_with('*') && *t == &r.value).map(|(_, ts)| *ts).max();
     let provider = w.provider_of(&r.value);
     let (status, note): (&'static str, String) = if let Some(miss) = last_missed.filter(|m| last_seen.is_none_or(|s| s < *m)) {
         ("missed", format!("a session looked it up and it did not exist ({}); none has called it since", iso_day(miss)))
@@ -941,6 +942,10 @@ mod tests {
         assert_eq!(check(&targets, &w)[0].status, "missed", "declared by a pattern, but a session found it absent");
         w.seen.insert("mcp__sentry__sentry_list_issues".into(), 3_000);
         assert_eq!(check(&targets, &w)[0].status, "ok", "called after the miss: the miss was transient");
+        fs::write(p.join("rules/obs.md"), "Use the `mcp__sentry__*` server.\n").unwrap();
+        w.seen.clear();
+        w.servers.push(("mcp__sentry__*".into(), Server::Everywhere("user scope".into())));
+        assert_eq!(check(&targets, &w)[0].status, "ok", "one missed tool does not fail the server pattern");
     }
 
     #[test]

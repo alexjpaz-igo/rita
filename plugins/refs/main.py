@@ -90,7 +90,8 @@ def advice(name, where, plugins):
     home = plugins.get(plugin, "")
     files = ", ".join(where[:3]) + (f" and {len(where) - 3} more" if len(where) > 3 else "")
     return (
-        f"rita refs: the tool `{name}` does not exist in this session, but {files} names it, so that rule is stale. "
+        f"rita refs: the tool `{name}` does not exist in this session, but {files} {'names' if len(where) == 1 else 'name'} it, "
+        f"so {'that file is' if len(where) == 1 else 'those files are'} stale. "
         f"Finish the task with a tool that does exist (search ToolSearch by keyword), then fix the rule where it lives"
         f"{f' ({home})' if home else ''} as a draft pull request, and confirm with `rita refs check {plugin}`."
     )
