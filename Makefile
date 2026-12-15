@@ -90,7 +90,14 @@ lint: ## Formatting, clippy with warnings as errors, Python syntax, the ratchets
 fmt:
 	cargo fmt --all
 
-check: lint test scaffold e2e perf ## Everything CI runs.
+size: build ## The binary-size ceiling (tools/ratchets.json). Full builds only: a fast build is not what ships.
+ifeq ($(BUILD),full)
+	$(PY) tools/ratchets.py --binary target/release/rita
+else
+	@echo "size: skipped on a fast build (FULL=1 to check)"
+endif
+
+check: lint test scaffold e2e perf size ## Everything CI runs.
 	@echo "check: ok"
 
 live: build ## Opt-in, costs money: a real model through rita (tests/live). DEEPSEEK_API_KEY or ANTHROPIC_API_KEY.

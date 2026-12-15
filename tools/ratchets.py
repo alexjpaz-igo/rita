@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """CI ratchets: the properties of the repository that must not erode.
 
-1. The core stays small: a ceiling on lines in crates/core/src and on its dependencies.
+1. The core stays small: a ceiling on its dependencies, and on the size of the released binary
+   (`--binary <path>`, run on full builds only: `make size`, CI and the release workflow).
 2. The core does not import plugins: no plugin crate in its dependencies, no source pulled in by path.
 3. The shared tree is generic: no organisation identifier outside orgs/<org>/, and no vendor
    model name anywhere (models are aliases). The words are stored as hashes in ratchets.json so
@@ -12,6 +13,7 @@
 
     tools/ratchets.py            check
     tools/ratchets.py --self-test  prove each check can fail
+    tools/ratchets.py --binary target/release/rita   the binary-size ceiling (full release profile)
 """
 import hashlib
 import json
@@ -98,11 +100,11 @@ def check_generic(root=ROOT):
     return problems
 
 
-def check_core_size(root=ROOT):
-    lines = sum(len(p.read_text().splitlines()) for p in (root / "crates/core/src").glob("**/*.rs"))
-    if lines > CFG["core_lines_max"]:
-        return [f"crates/core/src has {lines} lines; the ceiling is {CFG['core_lines_max']}. Move the feature into a plugin, "
-                "or raise the ceiling in tools/ratchets.json and say why in the commit."]
+def check_binary_size(path):
+    size = pathlib.Path(path).stat().st_size
+    if size > CFG["binary_bytes_max"]:
+        return [f"{path} is {size:,} bytes; the ceiling is {CFG['binary_bytes_max']:,}. Move the feature into a plugin or drop "
+                "a dependency, or raise the ceiling in tools/ratchets.json and say why in the commit."]
     return []
 
 
@@ -171,7 +173,7 @@ def check_bind(root=ROOT):
     return problems
 
 
-CHECKS = [check_core_size, check_core_deps, check_core_imports, check_generic, check_plugins, check_bind]
+CHECKS = [check_core_deps, check_core_imports, check_generic, check_plugins, check_bind]
 
 
 def self_test():
@@ -183,9 +185,11 @@ def self_test():
         for part in ("crates/core", "crates/store", "plugins", "orgs", "tools"):
             shutil.copytree(ROOT / part, tmp / part, ignore=shutil.ignore_patterns("target", "__pycache__"))
         seeded = {}
-        (tmp / "crates/core/src/padding.rs").write_text("// pad\n" * (CFG["core_lines_max"] + 1))
-        seeded["core size"] = check_core_size(tmp)
-        (tmp / "crates/core/src/padding.rs").unlink()
+        big = tmp / "rita-too-big"
+        with open(big, "wb") as f:
+            f.truncate(CFG["binary_bytes_max"] + 1)
+        seeded["binary size"] = check_binary_size(big)
+        big.unlink()
         manifest = tmp / "crates/core/Cargo.toml"
         manifest.write_text(manifest.read_text().replace("[dependencies]\n", '[dependencies]\nrita-builtins = { path = "../builtins" }\n'))
         seeded["core imports (dependency)"] = check_core_imports(tmp)
@@ -218,13 +222,17 @@ def self_test():
 def main():
     if "--self-test" in sys.argv:
         return self_test()
+    if "--binary" in sys.argv:
+        path = sys.argv[sys.argv.index("--binary") + 1]
+        problems = check_binary_size(path)
+        print("ratchets: FAIL\n  " + problems[0] if problems else
+              f"ratchets: ok (binary {pathlib.Path(path).stat().st_size:,}/{CFG['binary_bytes_max']:,} bytes)")
+        return 1 if problems else 0
     problems = [p for check in CHECKS for p in check()]
     if problems:
         print("ratchets: FAIL\n  " + "\n  ".join(problems))
         return 1
-    lines = sum(len(p.read_text().splitlines()) for p in (ROOT / "crates/core/src").glob("**/*.rs"))
-    print(f"ratchets: ok (core {lines}/{CFG['core_lines_max']} lines, {len(cargo_toml_deps(ROOT / 'crates/core/Cargo.toml'))}"
-          f"/{CFG['core_direct_deps_max']} direct dependencies)")
+    print(f"ratchets: ok (core {len(cargo_toml_deps(ROOT / 'crates/core/Cargo.toml'))}/{CFG['core_direct_deps_max']} direct dependencies)")
     return 0
 
 
