@@ -146,14 +146,38 @@ current `ref`) and fails on the same problems `plan` stops on. `setup-rita` runs
 so a pull request that drops a plugin without a `[moved]` entry, or without the companion change,
 fails before it merges instead of on the operator's machine afterwards.
 
-### Work on a module: `rita module link`
+### Local development stays first-class
 
-Editing a module is still a git clone. `rita module link <name> <path>` makes the named module come
-from that working tree instead of a checkout, for this machine, until `rita module unlink <name>`.
-A linked module is watched file by file, as today, so edits apply live and are judged as they land.
-`rita module status`, `rita status` and the console say which modules are linked, so a linked
-module is a deliberate, visible state and not the default. Linking is how a branch is tried; the
-lock is how a machine runs.
+Pinning is for running a machine, not for working on a module. Every way of working on a module
+today keeps working, and gets safer:
+
+**Link a working tree into the live machine.** `rita module link <name> [<path>]` makes that module
+come from a git working tree (default: the clone it was adopted from) instead of a checkout, on this
+machine, until `rita module unlink <name>`. A linked module is watched file by file, as clones are
+today: edit, save, and the next event uses it. Several modules can be linked at once, and `plan`
+reads linked modules from their working trees, so `rita module plan` shows what the current edits
+would do to the policy before anything is committed. `unlink` goes back to the locked commit in one
+switch. Linked modules are named in `rita module status`, `rita status`, `rita init --check` and the
+console, so a linked module is a deliberate, visible state.
+
+**Hold a change that spans repositories.** `rita module link --hold` stops a linked module reloading
+on save; `rita module reload` reads every held link in one load, judged once. Moving a plugin from
+one module to another while working on both is one judgement, not one per save.
+
+**Try it away from the live policy.** `rita dev --module <path>...` (today `rita dev` runs a
+throwaway daemon on a rita checkout) runs a throwaway daemon with its own home: the machine's module
+set, with the given working trees linked over it. It prints the environment to point a Claude Code
+session at it, as `rita dev` does. Nothing it loads touches the live machine's approved policy, so a
+loosening can be tried there without an approval; making it real still goes through the live
+machine's `plan` and `apply`.
+
+**Check before pushing.** `rita module check` run inside a module's working tree checks it with the
+rest of the machine's set (linked trees where linked, the lock elsewhere): the same check its CI
+runs, so a missing `[moved]` or companion change is found before the pull request.
+
+**Agents work in worktrees.** A linked path is one directory. Branch work in another worktree of the
+same repository does not touch the running policy until it is linked or merged and applied, so an
+agent experimenting in a branch cannot hold the profile by accident.
 
 ### Adopt what is there: `rita module adopt`
 
@@ -162,7 +186,9 @@ each listed directory's repository, writes `[modules.<name>]` with its remote an
 at the clone's current commit, and builds the first generation from those commits. Because the files
 are byte-identical, the load has the same facts and sources as the approved policy: adopting is not a
 policy change. The paths are then removed from `profile_path` / `plugin_path` (kept in a backup), and
-the clones stay where they are, free to be worked in, or linked.
+the clones stay where they are, free to be worked in, or linked. `rita module adopt --linked` adopts
+and links every module at once, so a development machine keeps today's behaviour (edits apply on
+save) while gaining the lock, `plan` and `check`.
 
 ### A machine from one command
 
@@ -189,10 +215,12 @@ it later.
 
 ## Phases
 
-1. **Lock, checkouts, generations, adopt.** `[modules]`, `modules.lock`, rita-owned checkouts,
-   generations and `current`, the engine searching the current generation, `rita module status`,
-   `adopt`, `rollback`. Exit: a machine adopted from its clones runs unchanged (same approved facts,
-   no pending change), and its clones can be edited without touching the running policy.
+1. **Lock, checkouts, generations, adopt, link.** `[modules]`, `modules.lock`, rita-owned
+   checkouts, generations and `current`, the engine searching the current generation,
+   `rita module status`, `adopt` (and `--linked`), `link` / `unlink`, `rollback`. Local development
+   ships with the lock, never after it. Exit: a machine adopted from its clones runs unchanged (same
+   approved facts, no pending change); an unlinked clone can be edited without touching the running
+   policy; a linked clone reloads on save as today.
 2. **Plan and apply.** `plan` with the added / removed / moved report and the one judged diff;
    `apply` switching on neutral or tightening; a loosening plan as one pending change that
    `rita policy approve` switches; console Policy page shows the module diff. Exit: the worked
@@ -200,8 +228,9 @@ it later.
    scenario.
 3. **`module.toml` requires and moved; `rita module check`; `setup-rita`.** Exit: a module pull
    request that drops a plugin without `[moved]` fails its own CI.
-4. **Link, add, remove, bootstrap.** `link` / `unlink`, `add` / `remove`, the clean-machine path,
-   and a Modules page in the console (status, linked modules, plan). Exit: a clean machine reaches a
+4. **Hold, dev, add, remove, bootstrap.** `link --hold` and `rita module reload`,
+   `rita dev --module`, `add` / `remove`, the clean-machine path, and a Modules page in the console
+   (status, linked modules, plan). Exit: a clean machine reaches a
    working profile with `rita module apply` and no hand-placed paths.
 
 ## Open questions
