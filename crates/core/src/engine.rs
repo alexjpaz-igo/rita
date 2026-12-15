@@ -717,6 +717,18 @@ impl Engine {
         let Acc { mut cands, mut shadow, failures, plugin_us, routed } = acc;
         if warn_only {
             for c in cands.drain(..) {
+                // A stop that would have been lifted anyway is no warning: an active grant, or an approval
+                // mode that answers on its own (`auto`). The asker runs dry, so it opens no request.
+                if let Some(name) = &c.grant {
+                    if matches!(grants::active(&*self.store, name, &req.session, now), Ok(Some(_))) {
+                        continue;
+                    }
+                    if let Some(a) = &self.asker {
+                        if matches!(a.ask(self, &req, &c.rule, name, &c.reason, true), Answer::Allow(_)) {
+                            continue;
+                        }
+                    }
+                }
                 let mut row = json!({"decision": "shadow_deny", "layer": c.layer.as_str(), "rule": c.rule.clone(),
                                      "reason": c.reason.clone(), "label": c.label()});
                 if !c.plugin.is_empty() {
