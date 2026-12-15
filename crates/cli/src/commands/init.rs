@@ -468,7 +468,7 @@ fn policy(w: &mut Wizard, home: &Home, name: &str) {
         Ok(s) => s,
         Err(e) => return w.found(e),
     };
-    let engine = rita_core::Engine::new(home.clone(), store.clone(), app::builtins(), rita_core::Options { profile: None, external: false, via: "fallback" });
+    let engine = rita_core::Engine::new(home.clone(), store.clone(), app::builtins(), rita_core::Options { profile: None, external: false, via: "fallback", never_block: false });
     let waiting = super::policy::pending_all(home, &*store).ok().flatten();
     match (&engine.loaded().error, &waiting) {
         (None, None) => {

@@ -61,8 +61,32 @@ pub fn adapter(name: &str) -> Option<Box<dyn Adapter>> {
     rita_builtins::adapters().into_iter().find(|a| a.name() == name)
 }
 
-/// One event through the daemon, or through this process when the daemon is down.
-pub fn decide(mut req: Request) -> Outcome {
+/// One event through the daemon, or through this process when the daemon is down. Before 1.0.0 the
+/// answer never blocks ([`unblocked`]).
+pub fn decide(req: Request) -> Outcome {
+    unblocked(evaluate(req), app::never_block())
+}
+
+/// The last word before an outcome leaves rita: when `never_block` is set, a deny or an ask (from the
+/// engine, or from a failure here: a store that will not open, a payload that is not JSON) becomes an
+/// allow carrying the reason as a warning. The engine already records its own as `shadow_deny`.
+pub fn unblocked(mut outcome: Outcome, never_block: bool) -> Outcome {
+    if !never_block || !matches!(outcome.decision.as_str(), "deny" | "ask") {
+        return outcome;
+    }
+    let label = match (outcome.layer.as_str(), outcome.rule.as_str()) {
+        _ if outcome.rule.is_empty() || outcome.reason.starts_with("[rita ") => String::new(),
+        ("", rule) => format!("[rita {rule}] "),
+        (layer, rule) => format!("[rita {layer}/{rule}] "),
+    };
+    outcome.context.push(format!("rita warning (not blocked before 1.0.0): {label}{}", outcome.reason));
+    outcome.decision = "allow".into();
+    outcome.grant = String::new();
+    outcome.approval = None;
+    outcome
+}
+
+fn evaluate(mut req: Request) -> Outcome {
     let home = app::home();
     if req.event == EventKind::SessionStart && req.input.get("env_names").is_none() {
         // Names only, never values: preflight checks them against the profile's forbidden list.
@@ -140,7 +164,7 @@ pub fn run(m: &ArgMatches) -> i32 {
                 ..Outcome::default()
             };
             let blocking = EventKind::parse(hook).is_some_and(|e| e.blocking() && e != EventKind::Prompt);
-            let outcome = if blocking { blocked } else { Outcome::allow() };
+            let outcome = if blocking { unblocked(blocked, app::never_block()) } else { Outcome::allow() };
             return emit(&adapter.from_outcome(hook, &outcome));
         }
     };
@@ -248,7 +272,46 @@ fn emit(out: &HookOutput) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::kill_reason;
+    use super::{kill_reason, unblocked};
+    use rita_sdk::Outcome;
+    use serde_json::json;
+
+    fn outcome(decision: &str, layer: &str, rule: &str, reason: &str) -> Outcome {
+        Outcome { decision: decision.into(), layer: layer.into(), rule: rule.into(), reason: reason.into(), ..Outcome::default() }
+    }
+
+    #[test]
+    fn before_1_0_0_no_deny_or_ask_leaves_the_hook() {
+        // A failure in the client itself (no store, a payload that is not JSON) and an engine's answers.
+        let cases = [
+            outcome("deny", "core", "store-unavailable", "[rita core/store-unavailable] The store cannot be opened."),
+            outcome("deny", "core", "bad-hook-payload", "[rita core/bad-hook-payload] The hook payload is not JSON."),
+            outcome("deny", "core", "profile-invalid", "The active profile does not load."),
+            Outcome { grant: "deploy".into(), approval: Some(json!({"mode": "reply"})), ..outcome("ask", "profile", "no-deploy", "Deploys need the operator.") },
+        ];
+        for o in cases {
+            let rule = o.rule.clone();
+            let out = unblocked(o.clone(), true);
+            assert_eq!(out.decision, "allow", "{rule}");
+            assert!(out.grant.is_empty() && out.approval.is_none(), "{rule}: nothing waits for an approval");
+            let warning = out.context.last().expect("a warning");
+            assert!(warning.starts_with("rita warning (not blocked before 1.0.0): ") && warning.contains(&rule), "{warning}");
+            assert_eq!(warning.matches("[rita ").count(), 1, "the label once: {warning}");
+            // Red: with blocking allowed, the answer is passed on as it was.
+            assert_eq!(unblocked(o.clone(), false), o);
+        }
+        let allow = Outcome { context: vec!["hint".into()], ..Outcome::allow() };
+        assert_eq!(unblocked(allow.clone(), true), allow, "an allow is left alone");
+    }
+
+    #[test]
+    fn this_build_never_blocks() {
+        // Fails on purpose at 1.0.0: blocking then needs its own decision and its own tests.
+        assert!(rita_core::never_blocks(rita_core::VERSION), "rita {} is 1.0.0 or later", rita_core::VERSION);
+        if std::env::var("RITA_TEST_ENFORCE").as_deref() != Ok("1") {
+            assert!(crate::app::never_block());
+        }
+    }
 
     #[test]
     fn the_kill_switch_works_only_on_beta() {

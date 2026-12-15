@@ -31,6 +31,10 @@ pub struct Options {
     pub external: bool,
     /// `daemon` or `fallback`, recorded on every outcome.
     pub via: &'static str,
+    /// Nothing blocks: every deny and ask is recorded as `shadow_deny` and shown as a warning, even when
+    /// the profile does not load or preflight failed. The binary sets it before 1.0.0
+    /// ([`crate::never_blocks`]); tests of enforcement leave it off.
+    pub never_block: bool,
 }
 
 /// How the binary answers an ask: which approval modes may lift a rule that names a grant.
@@ -266,7 +270,7 @@ impl Engine {
     /// starts no plugin process (plugins are found, never run), so a release not yet installed can
     /// be asked before it replaces the one in force.
     pub fn preflight_policy(home: Home, store: Arc<dyn Store>, builtins: Vec<Builtin>) -> Value {
-        let opts = Options { profile: None, external: false, via: "preflight" };
+        let opts = Options { profile: None, external: false, via: "preflight", never_block: false };
         let engine = Engine::build(home, store, builtins, opts, Prices::load(None).expect("bundled prices"));
         let fresh = engine.load();
         let j = match engine.judge(&fresh) {
@@ -827,15 +831,24 @@ impl Engine {
         match req.event {
             EventKind::SessionStart => {
                 session.preflight = self.preflight(&l, &req, now);
+                let denied = match self.opts.never_block {
+                    true => "Tool calls are not blocked (rita never blocks before 1.0.0); each one carries a warning",
+                    false => "Tool calls are denied",
+                };
                 if !session.preflight.is_empty() {
                     out.context.push(format!(
-                        "rita preflight failed: {}. Tool calls are denied until this is fixed and a new session starts.",
+                        "rita preflight failed: {}. {denied} until this is fixed and a new session starts.",
                         session.preflight.join("; ")
                     ));
                 }
                 out.alerts = l.alerts.clone();
                 if let Some(e) = &l.error {
-                    out.alerts.push(format!("the profile is invalid, so tool calls are denied: {e}"));
+                    out.alerts.push(match self.opts.never_block {
+                        true => {
+                            format!("the profile is invalid; tool calls are not blocked, each carries a warning: {e}")
+                        }
+                        false => format!("the profile is invalid, so tool calls are denied: {e}"),
+                    });
                 }
                 note(json!({"step": "preflight", "problems": session.preflight}));
             }
@@ -849,7 +862,10 @@ impl Engine {
             if let Some(e) = &l.error {
                 acc.cands.push(Candidate::core(
                     "profile-invalid",
-                    format!("The active profile does not load, so nothing is allowed: {e}"),
+                    match self.opts.never_block {
+                        true => format!("The active profile does not load, so its rules are not applied: {e}"),
+                        false => format!("The active profile does not load, so nothing is allowed: {e}"),
+                    },
                     "the operator corrects the profile (`rita profile show` names the problem); it reloads on save.",
                 ));
             }
@@ -940,6 +956,10 @@ impl Engine {
         // The operator's prompt is never blocked: refusing it locks the operator out of the session
         // that would fix the cause. Its denials become warnings; tool calls still fail closed.
         let warn_only = warn_only || req.event == EventKind::Prompt;
+
+        // Before 1.0.0 nothing blocks, whatever the cause: a crash, an invalid profile and a failed
+        // preflight are warnings like any rule.
+        let warn_only = warn_only || self.opts.never_block;
 
         // A hard deny is final; plugins cannot lift it, so they are not asked (in warn-only mode they
         // still are, so their warnings and context reach the agent).

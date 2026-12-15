@@ -72,6 +72,9 @@ class T:
             RITA_ROOT=str(ROOT),
             RITA_PLUGIN_PATH=str(FIXTURES / "plugins"),
             RITA_NO_AUTOSTART="1",
+            # The scenarios test enforcement, which a release does not do before 1.0.0. The test build
+            # (feature test-enforce) blocks again with this; 100-never-block-before-1 runs without it.
+            RITA_TEST_ENFORCE="1",
         )
         self.operator_env = dict(base)
         # An agent's processes carry the marker its runtime sets.

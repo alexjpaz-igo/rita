@@ -142,6 +142,8 @@ jobs:
         run: |
           if [ "${{ matrix.cross }}" = zig ]; then python3 tools/check_binary.py "$BIN"; else "$BIN" --version; fi
           python3 tools/ratchets.py --binary "$BIN"
+          # Before 1.0.0 a release never blocks: the test-only `test-enforce` feature must not be in it.
+          if LC_ALL=C grep -a -q RITA_TEST_ENFORCE "$BIN"; then echo "::error::$BIN was built with test-enforce"; exit 1; fi
       - name: Package
         run: |
           # One tarball per channel being published: install.sh expects rita-beta-<target> on the

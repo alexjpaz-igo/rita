@@ -58,7 +58,7 @@ fn engine(dir: &Path, builtins: Vec<Builtin>, profile: &str) -> Engine {
         Home::at(dir),
         store,
         builtins,
-        Options { profile: Some(profile.into()), external: true, via: "daemon" },
+        Options { profile: Some(profile.into()), external: true, via: "daemon", never_block: false },
     )
 }
 

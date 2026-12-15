@@ -32,9 +32,27 @@ pub fn engine(home: Home, external: bool, via: &'static str) -> Result<Engine, S
         eprintln!("rita: profile {name:?} was not found, so rita created {} from {base:?}. Fix: edit it, or add the directory that holds the real one to `profile_path` in config.toml.", file.display());
     }
     let store = open_store(&home)?;
-    let mut engine = Engine::new(home, store, builtins(), Options { profile: None, external, via });
+    let mut engine =
+        Engine::new(home, store, builtins(), Options { profile: None, external, via, never_block: never_block() });
     engine.asker = Some(Box::new(crate::commands::approvals::Modes));
     Ok(engine)
+}
+
+/// True when nothing this binary decides may block a prompt or a tool call: every release before
+/// 1.0.0 ([`rita_core::never_blocks`]). A build with the `test-enforce` feature (the test suites',
+/// never a release) blocks again when `RITA_TEST_ENFORCE=1`, so enforcement stays tested for 1.0.0.
+pub fn never_block() -> bool {
+    rita_core::never_blocks(rita_core::VERSION) && !test_enforce()
+}
+
+#[cfg(feature = "test-enforce")]
+fn test_enforce() -> bool {
+    std::env::var("RITA_TEST_ENFORCE").is_ok_and(|v| v == "1")
+}
+
+#[cfg(not(feature = "test-enforce"))]
+fn test_enforce() -> bool {
+    false
 }
 
 /// The model an alias (`fast`, or `alias:fast` as agent definitions write it) is bound to in the

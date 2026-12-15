@@ -41,7 +41,24 @@ impl Fixture {
     }
 
     fn engine_with(&self, builtins: Vec<Builtin>, store: Arc<dyn Store>, profile: Option<&str>) -> Engine {
-        let opts = Options { profile: Some(profile.unwrap_or("none").to_string()), external: true, via: "daemon" };
+        let opts = Options {
+            profile: Some(profile.unwrap_or("none").to_string()),
+            external: true,
+            via: "daemon",
+            never_block: false,
+        };
+        Engine::new(Home::at(&self.dir), store, builtins, opts)
+    }
+
+    /// An engine as the binary builds one before 1.0.0: nothing it decides blocks.
+    fn never_blocking(&self, builtins: Vec<Builtin>, profile: Option<&str>) -> Engine {
+        let store = Arc::new(SqliteStore::open(&self.dir.join("state/rita.db")).unwrap());
+        let opts = Options {
+            profile: Some(profile.unwrap_or("none").to_string()),
+            external: true,
+            via: "daemon",
+            never_block: true,
+        };
         Engine::new(Home::at(&self.dir), store, builtins, opts)
     }
 
@@ -684,7 +701,7 @@ fn edits_are_picked_up_without_a_restart_and_fallback_skips_external_plugins() {
             Home::at(&f.dir),
             store.clone(),
             vec![],
-            Options { profile: Some("test".into()), external: false, via: "fallback" },
+            Options { profile: Some("test".into()), external: false, via: "fallback", never_block: false },
         )
     };
     let out: Outcome = fallback(&f).handle(bash("ls"));
@@ -926,7 +943,12 @@ fn the_cores_hmac_matches_rfc_4231() {
 /// policy the operator last approved.
 fn configured(f: &Fixture, store: Arc<dyn Store>) -> Engine {
     f.write("config.toml", "profile = \"test\"\n");
-    Engine::new(Home::at(&f.dir), store, vec![], Options { profile: None, external: true, via: "daemon" })
+    Engine::new(
+        Home::at(&f.dir),
+        store,
+        vec![],
+        Options { profile: None, external: true, via: "daemon", never_block: false },
+    )
 }
 
 const NO_CURL: &str = r#"{"id":"no-curl","tool":"^Bash$","field":"command","pattern":"\\bcurl\\b","decision":"deny","reason":"No downloads."}"#;
@@ -1152,7 +1174,12 @@ fn a_cold_start_keeps_every_approved_fact() {
     let guard = || vec![word_guard("w", "wget")];
     let start = |f: &Fixture| {
         f.write("config.toml", "profile = \"test\"\n");
-        Engine::new(Home::at(&f.dir), store.clone(), guard(), Options { profile: None, external: true, via: "daemon" })
+        Engine::new(
+            Home::at(&f.dir),
+            store.clone(),
+            guard(),
+            Options { profile: None, external: true, via: "daemon", never_block: false },
+        )
     };
     let e = start(&f);
     assert_eq!(e.handle(bash("wget x")).decision, "deny");
@@ -1261,4 +1288,95 @@ fn a_tag_scoped_rule_applies_only_where_its_tags_are() {
     // With no asker to resolve tags, a scoped rule applies nowhere.
     let e = f.engine(vec![], Some("test"));
     assert_eq!(e.handle(at("/work/igo")).decision, "allow");
+}
+
+/// Before 1.0.0 (`never_block`) no cause blocks a prompt or a tool call: an invalid profile, a failed
+/// preflight, a crashed or missing required plugin, a spent budget, a core rule, a profile rule that
+/// asks, an enforced plugin guard. Each call is allowed, carries a warning naming the rule, and is
+/// on the record as `shadow_deny`. Red: the same setups without `never_block` deny or ask.
+#[test]
+fn never_block_lets_every_cause_through_and_records_it() {
+    let crashing = |name: &str| {
+        let mut p = Handlers::new(name);
+        p.on(EventKind::PreTool, |_, _| panic!("seeded crash"));
+        builtin(name, "\"guard\"", "\"pre_tool\"", false, p)
+    };
+    let warned = |out: &Outcome, rule: &str| {
+        assert_eq!(out.decision, "allow", "{rule}: {out:?}");
+        assert!(out.context.iter().any(|c| c.contains("not blocked") && c.contains(rule)), "{rule}: {:?}", out.context);
+    };
+    let shadowed = |e: &Engine, rule: &str| {
+        let rows = audit(e);
+        assert!(rows.iter().any(|r| r.body.decision == "shadow_deny" && r.body.rule == rule), "{rule} not recorded");
+        assert!(rows.iter().all(|r| r.body.decision != "deny" && r.body.decision != "ask"), "nothing is denied");
+    };
+
+    // A profile that does not load: harmless and harmful calls alike, and the operator's prompt.
+    let f = Fixture::new();
+    f.write(
+        "profiles/test/policy/loosen.json",
+        r#"{"rules":[{"id":"no-rm-rf-root-or-home","tool":"^Never$","decision":"deny"}]}"#,
+    );
+    f.profile(&format!("{CORE_ON}[policy]\nfiles = [\"policy/loosen.json\"]\n"));
+    let e = f.never_blocking(vec![], Some("test"));
+    let start = e.handle(Request::new(EventKind::SessionStart, "s1", json!({})));
+    assert!(start.alerts.iter().any(|a| a.contains("invalid") && a.contains("not blocked")), "{:?}", start.alerts);
+    for cmd in ["ls", "rm -rf /"] {
+        warned(&e.handle(bash(cmd)), "profile-invalid");
+    }
+    assert_eq!(e.handle(prompt("fix the profile")).decision, "allow");
+    shadowed(&e, "profile-invalid");
+    assert_eq!(f.engine(vec![], Some("test")).handle(bash("ls")).decision, "deny", "red: enforcement denies");
+
+    // A failed preflight (a forbidden credential, a required plugin that is missing) and a spent budget.
+    let g = Fixture::new();
+    g.profile(
+        "[plugins]\nenable = [\"ghost\"]\nrequired = [\"ghost\"]\n[switches]\nghost = \"enforce\"\n\
+         [dials]\nbudget_usd_per_day = 1\n[preflight]\nforbid_env = [\"PROD_DATABASE_URL\"]\n",
+    );
+    let e = g.never_blocking(vec![], Some("test"));
+    let dirty = Request::new(EventKind::SessionStart, "s1", json!({"env_names": ["PROD_DATABASE_URL"]}));
+    let start = e.handle(dirty);
+    assert!(
+        start.context.iter().any(|c| c.contains("preflight failed") && c.contains("not blocked")),
+        "{:?}",
+        start.context
+    );
+    warned(&e.handle(bash("ls")), "preflight-failed");
+    let row = rita_store::MeterRow {
+        ts_ms: rita_core::util::now_ms(),
+        model: "deep".into(),
+        usd: Some(1.5),
+        ..Default::default()
+    };
+    e.store.meter_add(&row).unwrap();
+    warned(&e.handle(bash("ls")), "over-budget");
+    shadowed(&e, "preflight-failed");
+    shadowed(&e, "over-budget");
+
+    // A required plugin that crashes.
+    let h = Fixture::new();
+    h.profile("[plugins]\nenable = [\"flaky\"]\nrequired = [\"flaky\"]\n[switches]\nflaky = \"enforce\"\n");
+    let e = h.never_blocking(vec![crashing("flaky")], Some("test"));
+    warned(&e.handle(bash("ls")), "required-plugin-failed");
+    shadowed(&e, "required-plugin-failed");
+    assert_eq!(h.engine(vec![crashing("flaky")], Some("test")).handle(bash("ls")).decision, "deny", "red");
+
+    // A core rule, a profile rule that names a grant (no grant is requested), an enforced plugin guard.
+    let k = Fixture::new();
+    k.write("profiles/test/policy/deploy.json", GRANT_POLICY);
+    k.profile(&format!(
+        "[plugins]\nenable = [\"words\"]\n{CORE_ON}words = \"enforce\"\n[policy]\nfiles = [\"policy/deploy.json\"]\n"
+    ));
+    let e = k.never_blocking(vec![word_guard("words", "zebra")], Some("test"));
+    warned(&e.handle(bash("rm -rf /")), "no-rm-rf-root-or-home");
+    warned(&e.handle(bash("make deploy")), "no-deploy");
+    warned(&e.handle(bash("echo zebra")), "no-word");
+    assert!(e.store.grant_list(Some("pending")).unwrap().is_empty(), "never_block asks for no grant");
+    for rule in ["no-rm-rf-root-or-home", "no-deploy", "no-word"] {
+        shadowed(&e, rule);
+    }
+    assert!(e.handle(bash("ls")).context.iter().all(|c| !c.contains("rita warning")), "nothing to warn about");
+    let strict = k.engine(vec![word_guard("words", "zebra")], Some("test"));
+    assert_eq!(strict.handle(bash("make deploy")).decision, "ask", "red: a grant rule asks");
 }

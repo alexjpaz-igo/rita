@@ -94,7 +94,7 @@ pub fn run(m: &ArgMatches) -> i32 {
             // Loading the engine also checks the policy files and the plugins.
             match app::open_store(&home) {
                 Ok(store) => {
-                    let opts = rita_core::Options { profile: Some(name), external: false, via: "fallback" };
+                    let opts = rita_core::Options { profile: Some(name), external: false, via: "fallback", never_block: false };
                     let engine = rita_core::Engine::new(home, store, app::builtins(), opts);
                     match &engine.loaded().error {
                         Some(e) => app::fail(e),
