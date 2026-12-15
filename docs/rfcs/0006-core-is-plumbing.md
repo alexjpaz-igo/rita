@@ -22,7 +22,8 @@ the held reload, the frozen rule hash, the re-hash list).
 
 This RFC draws the line at plumbing. The core takes events in, runs plugins, records everything,
 and passes on one answer. **What the answer is** comes from one plugin of a new kind, `decider`,
-which the profile names. rita ships one, `policy`, which holds everything that decides today. With
+which the profile names. The first is `policy`, a module in its own repository, which holds
+everything that decides today. With
 no decider enabled, nothing blocks: every event is audited and every finding comes back as a
 warning, which is what 0.10.0 already does on purpose (warn-only before 1.0.0).
 
@@ -107,15 +108,30 @@ them names the policy module, and another decider could use them.
 | Module-provided CLI commands: `[commands.<name>]` in a manifest, dispatched by `rita <name>` with attestation | `rita policy`, `rita grant`, `rita approvals`, `rita setup` keep their names |
 | `grants.*` verbs removed from the core host | Grants become the decider's own store rows |
 
-### Where `policy` lives
+### Where `policy` lives: its own repository
 
-`plugins/policy/`, tier `builtin`, in this repository. It ships in every release, so a machine with
-no network has it, and it runs in-process when the daemon is down (the hook fallback runs builtin
-plugins only, as today). Rule 7 holds: `crates/core` does not import it; it is found by directory
-like any other builtin. The `secure` profile enables it with every rule enforced; `minimal` and
-`default` do not, before 1.0.0.
+`policy` is a module in its own repository, `rita-policy`, installed like any other module (RFC 0004
+`[modules]`, pinned in the lock). The core repository does not contain it, does not import it, and
+does not need it to build or to pass `make check`. Its decisions, its scenarios and the end-to-end
+tests that pin approval behaviour (`101`, `102`, `104`, `105`) move with it. The core keeps a small
+fixture decider under `tests/` to exercise the contract, and the conformance cases in `proto/`.
 
-Moving it to its own repository later is a manifest change, not a redesign (see open questions).
+What that costs, and how each cost is met:
+
+- **The daemon is down.** Today the hook fallback runs builtin plugins only. It gains one exception:
+  it runs the profile's decider, and only the decider, as a one-shot process with the same timeout
+  as any blocking plugin. If the decider cannot start, the answer is `allow` with a notice that
+  nothing decided (the no-decider rule), never a silent pass.
+- **A fresh or offline machine.** It has no decider until the module is installed, so nothing
+  blocks. `rita init` says so and offers to add the module (open question 3).
+- **Latency.** The decider runs on every event, so it is a warm process (`tier = "warm"`), like the
+  Python guards today. The `tests/perf` budgets gain a decider case, measured with the fixture.
+- **Releases.** The module declares the protocol version it speaks (`module.toml`, RFC 0004); a core
+  release that changes the decider contract bumps the protocol, and `rita module plan` refuses a set
+  whose decider does not speak it.
+
+The `secure` profile moves to the module with it. The core's `minimal` and `default` profiles name
+no decider.
 
 ### RFC 0005
 
@@ -130,9 +146,26 @@ rather than built in the core first and moved after.
 | --- | --- |
 | 1. Deny-only; never falls back to less | The core applies a load only when the accepting decider accepts it; a decider may only add denials over what layers above it say (the decider's rule, tested in its scenarios) |
 | 2. Fail closed where it blocks | A plugin that fails is a finding. The decider decides whether a failed `required` plugin blocks |
-| 3. Audit before reply | Unchanged. If the audit row cannot be written, the core says so to the decider; with no decider it allows and raises an alert |
+| 3. Audit before reply | Unchanged while the store works. If the row cannot be written, the core spills it (see "When the audit cannot be written") and tells the decider; with no decider it allows |
 | 4. Only the operator loosens | The decider's rule. The core's part: report operator facts honestly, never let a plugin forge them |
 | 5. One switch per feature | Unchanged in syntax; `off` is the core's, `shadow`/`enforce` the decider's |
+
+### When the audit cannot be written
+
+Decided: with no decider, an event whose audit row cannot be written is still allowed. To keep the
+record, not just the answer:
+
+1. The core appends the row to a spill file beside the store (`audit.spill.jsonl` in the state
+   directory, same fields, same hash chaining from the last good row).
+2. The next successful store write replays the spill into the chain and deletes it, and records
+   one `audit_recovered` row naming how many rows came back and the gap's time span.
+3. The alert cannot go through the store that is failing, so it goes in the reply: the adapter
+   shows a notice ("rita could not write its audit record: <reason>; the row is in the spill
+   file") once per session until the store works again.
+4. If the spill also fails, the event is still allowed and the notice says the row is lost.
+
+With a decider, the core does the same spill and passes `audit: "spilled" | "lost"` in the event;
+whether that blocks is the decider's choice.
 
 ## Alternatives considered
 
@@ -142,8 +175,10 @@ rather than built in the core first and moved after.
   state cannot be shared across deciders. One decider, which may consult others, is simpler.
 - **Move only approvals, leave blocking in the core.** Grants and approvals exist to get past a
   block, so they cannot be separated from what blocks without a second contract between them.
-- **A separate repository now.** It would split the tests that pin the behaviour (`core/tests/
-  engine.rs`, e2e `101`, `102`, `104`, `105`) from the code during the move. Move it after.
+- **Builtin in the core repository** (`plugins/policy`, tier `builtin`). It would keep offline and
+  daemon-down machines covered with no install step, and keep the tests beside the code during the
+  move. Rejected by the operator: it keeps the opinion in the core's release train, which is the
+  problem this RFC exists to fix.
 
 ## Phases
 
@@ -153,7 +188,7 @@ Each phase ends with `make check` green and the e2e scenarios `101-module-move-c
 | Phase | What | Exit |
 | --- | --- | --- |
 | 0. Contract | Protocol additions above; findings accepted alongside `decision: "deny"`; conformance cases for each | Both SDKs pass the new cases; nothing changes behaviour |
-| 1. Parity | `plugins/policy` implements event decisions and `config_load`; it runs in shadow next to the core path, and every disagreement is an audit row | A week of the operator's daily traffic with zero disagreements |
+| 1. Parity | `rita-policy` (new repository) implements event decisions and `config_load`; it runs in shadow next to the core path, and every disagreement is an audit row | A week of the operator's daily traffic with zero disagreements |
 | 2. Switch decisions | The core path stops deciding; `policy` answers. `never_block`, `Acc`/`Candidate`, the core rules and `vet`/`judge`/`restore` leave `crates/core` | `crates/core` loses ~1,500 lines; ratchet lowered to hold it |
 | 3. Move approvals | Grants, approval modes, chat reply, channels' rule, `rita setup`, the operator token and RFC 0005 move into `policy`; CLI commands dispatched from its manifest; console pages become its app pages | `crates/cli` loses ~2,500 lines; e2e gaps `104`, `105` closed in the module |
 | 4. Rules | `CLAUDE.md`, `docs/architecture.md` and RFC 0001's tables rewritten to this line | Docs say what the code does |
@@ -162,13 +197,18 @@ Each phase ends with `make check` green and the e2e scenarios `101-module-move-c
 
 ## Open questions
 
-1. **Its own repository.** After phase 4, should `policy` move to its own repository (like an
-   organisation module), or stay builtin so offline and daemon-down machines always have it?
-2. **Operator facts.** Is `{terminal, token, console_login}` enough for the decider to rebuild
-   `ensure_operator`, or does the token itself (create and verify) need to stay a core secret?
-3. **Audit failure.** With no decider, should an unwritable audit still allow? This RFC says yes,
-   with an alert, to match "nothing blocks"; the alternative keeps one core deny.
-4. **Budget.** Is "over budget" a decision (decider) or a meter limit the core enforces like a
+Decided 2026-12-15: `policy` is its own repository ("Where `policy` lives"), and an unwritable audit
+still allows with no decider ("When the audit cannot be written").
+
+1. **Operator facts.** What the core can observe (a TTY, agent markers in the environment, the
+   parent process chain, a console login) is forgeable by an agent with a shell running as the same
+   user: e2e gaps `104` (a PTY through `script`) and `105` (a grant row written to the state
+   database) are both that. So the question is the threat model. If it is "an agent does not
+   approve by accident", reported facts are enough, and the token moves to the module. If it is
+   "an agent cannot approve", no same-user fact or file is enough, and the decider must rely on a
+   signature from a key the agent cannot reach (RFC 0005). The core's part is then only a
+   signature-verify verb.
+2. **Budget.** Is "over budget" a decision (decider) or a meter limit the core enforces like a
    timeout?
-5. **First decider.** On a machine whose profile names no decider, should `rita init` offer to
+3. **First decider.** On a machine whose profile names no decider, should `rita init` offer to
    enable `policy`, and should the console say plainly that nothing blocks?
