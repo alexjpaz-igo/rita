@@ -166,12 +166,29 @@ pub fn run(m: &ArgMatches) -> i32 {
 /// An ask answered by reply: the code goes to the person only (a notice), made here, after the
 /// decision was recorded, so neither the audit record nor the model's reason carries it.
 fn add_reply_notice(outcome: &mut Outcome) {
-    let Some(a) = outcome.approval.as_ref().filter(|a| a["mode"] == "reply") else { return };
+    let Some(a) = outcome.approval.clone() else { return };
+    let or_phrase = if a["phrase"] == true { "   (or just: approve)" } else { "" };
+    if a["mode"] == "policy_reply" {
+        let Some(id) = a["change"].as_str() else { return };
+        let Some(code) = crate::commands::approvals::policy_code(&app::home(), id) else { return };
+        let mut diff: Vec<String> = a["diff"].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(str::to_string)).collect();
+        if a["more"].as_u64().unwrap_or(0) > 0 {
+            diff.push(format!("{} more (rita policy pending)", a["more"]));
+        }
+        outcome.notice.push(format!(
+            "rita: policy change {id} waits for your approval ({}). To apply it, send exactly:  approve {code}{or_phrase}",
+            diff.join("; ")
+        ));
+        return;
+    }
+    if a["mode"] != "reply" {
+        return;
+    }
     let Some(id) = a["request"].as_str() else { return };
     let Some(code) = crate::commands::approvals::reply_code(&app::home(), id) else { return };
     let lasts = if a["scope"] == "session" { "for the rest of this session" } else { "for this one call" };
     outcome.notice.push(format!(
-        "rita: {} wants grant {:?} ({}). To approve it {lasts}, send exactly:  approve {code}",
+        "rita: {} wants grant {:?} ({}). To approve it {lasts}, send exactly:  approve {code}{or_phrase}",
         if outcome.rule.is_empty() { "a rule".to_string() } else { format!("rule {}", outcome.rule) },
         outcome.grant,
         outcome.reason.lines().next().unwrap_or_default().chars().take(120).collect::<String>(),

@@ -29,6 +29,17 @@
 //! A prompt that is anything more than `approve <code>...` (a subagent's report, another session's
 //! message, pasted text) approves nothing.
 //!
+//! A policy change that waits is offered the same way when `policy_change` accepts `chat`: the
+//! first prompt of each session shows the person a code for that change (`policy/<id>` under the
+//! same key), and `approve <code>` applies it as `rita policy approve <id>` would, recorded by
+//! `chat:reply`. Sandbox paths that wait still need the terminal.
+//!
+//! `chat_phrase` (operator file only, off by default) is the development shortcut: a prompt that
+//! is exactly one of [`PHRASES`] approves every waiting reply ask of the session that `chat` may
+//! answer, plus the waiting policy change when `policy_change` accepts `chat`. Never in a headless
+//! session, never for an ask on a production-tagged target, never for a token-only ask. It is a
+//! weaker guarantee than the code: a peer session's message that is exactly the phrase counts.
+//!
 //! Chat answers are inferred: Claude Code does not report the prompt's answer to hooks. The call
 //! running (PostToolUse) records `grant_approved` by `chat`; the same call asked again, the end of
 //! the turn (Claude Code's `Stop`), the next prompt or the session's end without it having run
@@ -54,6 +65,21 @@ const NS_CHAT: &str = "chat-asks";
 const NS_REPLY: &str = "reply-asks";
 /// Crockford base32: no I, L, O or U, so a code is not an English word.
 const REPLY_ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+/// Sessions that were shown the code for a waiting policy change: `<session>/<change id>`.
+const NS_POLICY_OFFER: &str = "policy-offers";
+/// With `chat_phrase` on, a prompt that is exactly one of these (any case, trailing `.` or `!`
+/// allowed) approves what `chat` may answer in its session. Kept short on purpose.
+pub const PHRASES: &[&str] = &[
+    "approve",
+    "approved",
+    "i approve",
+    "yes, approve",
+    "approve all",
+    "i approve the grant",
+    "i approve the policy",
+    "i approve of the grant",
+    "i approve of the policy",
+];
 
 /// `approvals.toml` beside the operator token: the operator's directory, which core policy keeps
 /// agents out of.
@@ -114,6 +140,13 @@ impl Config {
                     p.name
                 ));
             }
+            if table.remove("chat_phrase").is_some() {
+                c.errors.push(format!(
+                    "profile {:?}: chat_phrase is ignored in a profile. Only the operator sets it, with \
+                     `rita approvals set chat_phrase on|off` in their own terminal.",
+                    p.name
+                ));
+            }
             c.layers.push(Layer { name: format!("profile {}", p.name), table });
             let host = hostname();
             if let Some(t) = devices.as_ref().and_then(|d| d.get(&host)).and_then(toml::Value::as_table) {
@@ -169,6 +202,17 @@ impl Config {
         match v.map(parse_modes) {
             Some(Ok(m)) if !m.is_empty() => (m, OPERATOR_LAYER.into()),
             _ => (vec!["token".into()], "built-in".into()),
+        }
+    }
+
+    /// Whether a plain phrase approves (`chat_phrase`). Read from the operator file only; off unless
+    /// it says `true`.
+    pub fn chat_phrase(&self) -> (bool, String) {
+        let operator = self.layers.iter().rev().find(|l| l.name == OPERATOR_LAYER);
+        match operator.and_then(|l| l.table.get("chat_phrase")) {
+            Some(toml::Value::Boolean(on)) => (*on, OPERATOR_LAYER.into()),
+            Some(_) => (false, format!("{OPERATOR_LAYER} (invalid: not true or false; using off)")),
+            None => (false, "built-in".into()),
         }
     }
 
@@ -297,7 +341,7 @@ pub fn accepted(store: &dyn Store, grant_id: &str) -> Vec<String> {
 pub fn mode_of(by: &str) -> &str {
     match by {
         "operator" => "token",
-        "chat" | "chat:reply" => "chat",
+        "chat" | "chat:reply" | "chat:phrase" => "chat",
         b if b.starts_with("channel:") => "channel",
         _ => "deny",
     }
@@ -350,8 +394,10 @@ pub fn observe(engine: &Engine, req: &Request) -> Vec<String> {
         }
         EventKind::SessionEnd => {
             settle_session(engine, &req.session, "the turn moved on without the call having run");
-            for (key, _) in engine.store.kv_list(NS_REPLY, &format!("{}/", req.session)).unwrap_or_default() {
-                let _ = engine.store.kv_delete(NS_REPLY, &key);
+            for ns in [NS_REPLY, NS_POLICY_OFFER] {
+                for (key, _) in engine.store.kv_list(ns, &format!("{}/", req.session)).unwrap_or_default() {
+                    let _ = engine.store.kv_delete(ns, &key);
+                }
             }
         }
         EventKind::SessionStart => {}
@@ -396,22 +442,85 @@ pub fn reply_codes(prompt: &str) -> Vec<String> {
     codes
 }
 
-/// A prompt that is `approve <code>`: approve the session's waiting asks whose code it names.
+/// Whether a prompt is exactly one of [`PHRASES`]: any case, spaces collapsed, one trailing `.`
+/// or `!` (or several) allowed, nothing else.
+pub fn approve_phrase(prompt: &str) -> bool {
+    let text = prompt.trim();
+    if text.len() > 40 || text.contains('\n') {
+        return false;
+    }
+    let text = text.trim_end_matches(['.', '!']).to_ascii_lowercase();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    PHRASES.contains(&text.as_str())
+}
+
+/// Whether a phrase may answer an ask: `chat_phrase` is on, a person drives the session
+/// (`interactive`), the ask names no production-tagged target and `chat` is among its modes.
+pub fn phrase_may_answer(on: bool, kind: &str, prod: bool, modes: &[String]) -> bool {
+    on && kind == "interactive" && !prod && !modes.iter().any(|m| m == "deny") && modes.iter().any(|m| m == "chat")
+}
+
+/// The code that approves the waiting policy change `id` by reply.
+pub fn policy_code(home: &rita_core::Home, id: &str) -> Option<String> {
+    reply_code(home, &format!("policy/{id}"))
+}
+
+/// The policy change that waits for a decision, when `policy_change` lets `chat` answer it.
+fn chat_policy_change(engine: &Engine, config: &Config) -> Option<Value> {
+    if !config.policy_change().0.iter().any(|m| m == "chat") {
+        return None;
+    }
+    crate::commands::policy::pending(&*engine.store).ok().flatten().filter(|c| c["status"] == "pending")
+}
+
+/// A prompt that is `approve <code>`: approve the session's waiting asks (and the waiting policy
+/// change) whose code it names. With `chat_phrase` on, a prompt that is exactly a phrase approves
+/// every waiting ask the phrase may answer, and the waiting policy change.
 fn answer_reply(engine: &Engine, req: &Request) -> Vec<String> {
-    let codes = reply_codes(req.input["prompt"].as_str().unwrap_or_default());
-    if codes.is_empty() {
+    let prompt = req.input["prompt"].as_str().unwrap_or_default();
+    let codes = reply_codes(prompt);
+    let phrase = codes.is_empty() && approve_phrase(prompt);
+    if codes.is_empty() && !phrase {
+        return Vec::new();
+    }
+    let config = Config::load(engine.loaded().profile.as_ref());
+    let kind = req.input["agent_kind"].as_str().unwrap_or("headless");
+    let phrase_on = config.chat_phrase().0;
+    if phrase && !(phrase_on && kind == "interactive") {
         return Vec::new();
     }
     let store = &*engine.store;
     let mut out = Vec::new();
+    if let Some(change) = chat_policy_change(engine, &config) {
+        let id = change["id"].as_str().unwrap_or_default().to_string();
+        // Only in a session the change was offered to: the person there saw the code.
+        let offered = store.kv_get(NS_POLICY_OFFER, &format!("{}/{id}", req.session)).ok().flatten().is_some();
+        let by_code = policy_code(&engine.home, &id).is_some_and(|c| codes.contains(&c));
+        if offered && (by_code || phrase) {
+            let by = if phrase { "chat:phrase" } else { "chat:reply" };
+            match crate::commands::policy::decide(store, Some(&id), true, by) {
+                Ok(_) => {
+                    engine.reload();
+                    out.push(format!("rita: the operator approved policy change {id} by {}; it is in force.", by.replace(':', " ")));
+                }
+                Err(e) => out.push(format!("rita: the reply did not approve policy change {id}: {e}")),
+            }
+        }
+    }
     for (key, text) in store.kv_list(NS_REPLY, &format!("{}/", req.session)).unwrap_or_default() {
         let Some(mut open) = serde_json::from_str::<Value>(&text).ok().filter(|o| o["approved"] == false) else { continue };
         let id = key.rsplit('/').next().unwrap_or_default().to_string();
-        if !reply_code(&engine.home, &id).is_some_and(|c| codes.contains(&c)) {
+        let matched = if phrase {
+            phrase_may_answer(phrase_on, kind, open["prod"] != false, &accepted(store, &id))
+        } else {
+            reply_code(&engine.home, &id).is_some_and(|c| codes.contains(&c))
+        };
+        if !matched {
             continue;
         }
-        let extra = json!({"via": "chat", "reply": true, "scope": open["scope"]});
-        match app::grant_apply(store, &engine.home, &json!({"action": "approve", "id": id}), "chat:reply", extra) {
+        let by = if phrase { "chat:phrase" } else { "chat:reply" };
+        let extra = json!({"via": "chat", "reply": true, "phrase": phrase, "scope": open["scope"]});
+        match app::grant_apply(store, &engine.home, &json!({"action": "approve", "id": id}), by, extra) {
             Ok(_) => {
                 open["approved"] = json!(true);
                 let _ = store.kv_put(NS_REPLY, &key, &open.to_string(), util::now_ms());
@@ -440,6 +549,28 @@ fn close_reply(engine: &Engine, req: &Request) {
             let _ = app::grant_apply(store, &engine.home, &close, "chat:once", json!({"via": "chat", "scope": "call"}));
         }
     }
+}
+
+/// On a session's first prompt (or its start), offer the policy change that waits, when `chat` may
+/// approve it: marks the outcome so the hook client shows the person its code (`systemMessage`),
+/// after the decision is recorded. Once per session and change.
+pub fn offer_policy(engine: &Engine, session: &str, kind: &str, out: &mut rita_sdk::Outcome) {
+    if session.is_empty() || out.approval.is_some() {
+        return;
+    }
+    let config = Config::load(engine.loaded().profile.as_ref());
+    let Some(change) = chat_policy_change(engine, &config) else { return };
+    let id = change["id"].as_str().unwrap_or_default();
+    let key = format!("{session}/{id}");
+    let store = &*engine.store;
+    if store.kv_get(NS_POLICY_OFFER, &key).ok().flatten().is_some() {
+        return;
+    }
+    let _ = store.kv_put(NS_POLICY_OFFER, &key, "1", util::now_ms());
+    let diff: Vec<Value> = change["diff"].as_array().into_iter().flatten().take(3).cloned().collect();
+    let more = change["diff"].as_array().map_or(0, |d| d.len().saturating_sub(3));
+    let phrase = config.chat_phrase().0 && kind == "interactive";
+    out.approval = Some(json!({"mode": "policy_reply", "change": id, "diff": diff, "more": more, "phrase": phrase}));
 }
 
 /// Record every open chat ask of a session as denied: the turn moved on, or ended (`turn_end`),
@@ -491,13 +622,15 @@ impl Asker for Modes {
         if chat && r.reply {
             approval["mode"] = json!("reply");
             approval["scope"] = json!(scope);
+            let prod = config.production_tags().iter().any(|t| ctx.tags.contains(t));
+            approval["phrase"] = json!(phrase_may_answer(config.chat_phrase().0, &ctx.kind, prod, &r.modes));
             if !dry {
                 let now = util::now_ms();
                 let store = &*engine.store;
                 if let Ok(g) = grants::request(store, grant, &req.session, rule, reason, now) {
                     record_mode(store, &g.id, &r.modes, now);
                     approval["request"] = json!(g.id);
-                    let open = json!({"call": call_key(req), "scope": scope, "ms": now, "approved": false});
+                    let open = json!({"call": call_key(req), "scope": scope, "ms": now, "approved": false, "prod": prod});
                     let _ = store.kv_put(NS_REPLY, &format!("{}/{}", req.session, g.id), &open.to_string(), now);
                 }
             }
@@ -575,8 +708,8 @@ pub fn command() -> Command {
         .subcommand(
             Command::new("set")
                 .about("Set a mode in the operator's own file (operator terminal and token)")
-                .arg(Arg::new("context").required(true).help("default, rule:<id>, tag:<tag>, agent:interactive|headless, chat_scope or policy_change"))
-                .arg(Arg::new("modes").required(true).num_args(1..).help("One or more of token, chat, channel, auto, deny (or call|session for chat_scope); `unset` removes it")),
+                .arg(Arg::new("context").required(true).help("default, rule:<id>, tag:<tag>, agent:interactive|headless, chat_scope, chat_phrase or policy_change"))
+                .arg(Arg::new("modes").required(true).num_args(1..).help("One or more of token, chat, channel, auto, deny (or call|session for chat_scope, on|off for chat_phrase); `unset` removes it")),
         )
 }
 
@@ -622,6 +755,14 @@ pub fn set(t: &mut toml::Table, context: &str, values: &[String]) -> Result<(), 
         Some(("agent", kind @ ("interactive" | "headless"))) => (Some("agents"), kind),
         None if context == "default" => (None, "default"),
         None if context == "policy_change" => (Some("policy_change"), "modes"),
+        None if context == "chat_phrase" => {
+            match values {
+                [v] if v == "on" || v == "off" => t.insert("chat_phrase".into(), toml::Value::Boolean(v == "on")),
+                _ if unset => t.remove("chat_phrase"),
+                _ => return Err("chat_phrase is `on` or `off`.".into()),
+            };
+            return Ok(());
+        }
         None if context == "chat_scope" => {
             match values {
                 [v] if v == "call" || v == "session" => t.insert("chat_scope".into(), toml::Value::String(v.clone())),
@@ -633,7 +774,7 @@ pub fn set(t: &mut toml::Table, context: &str, values: &[String]) -> Result<(), 
         _ => {
             return Err(format!(
                 "{context:?} is not a context. Fix: use default, rule:<id>, tag:<tag>, agent:interactive, agent:headless, \
-                 chat_scope or policy_change."
+                 chat_scope, chat_phrase or policy_change."
             ))
         }
     };
@@ -755,7 +896,9 @@ pub fn report(config: &Config) -> Value {
     let (pc, from) = config.policy_change();
     rows.push(json!({"context": "policy change (loosening a profile)", "modes": pc, "from": from, "limits": []}));
     let (scope, from) = config.chat_scope();
-    json!({"rows": rows, "chat_scope": scope, "chat_scope_from": from, "file": operator_file(), "errors": config.errors})
+    let (phrase, phrase_from) = config.chat_phrase();
+    json!({"rows": rows, "chat_scope": scope, "chat_scope_from": from, "chat_phrase": phrase, "chat_phrase_from": phrase_from,
+           "phrases": PHRASES, "file": operator_file(), "errors": config.errors})
 }
 
 fn show(as_json: bool) -> i32 {
@@ -783,8 +926,16 @@ fn show(as_json: bool) -> i32 {
         report["chat_scope"].as_str().unwrap_or("call"),
         report["chat_scope_from"].as_str().unwrap_or("")
     );
+    println!(
+        "chat_phrase: {} ({}). When on, an interactive session's prompt that is exactly \"approve\" (or another phrase) \
+         approves what chat may answer there, never production.",
+        if report["chat_phrase"] == true { "on" } else { "off" },
+        report["chat_phrase_from"].as_str().unwrap_or("")
+    );
     println!("operator file: {}", report["file"].as_str().unwrap_or(""));
-    println!("change: rita approvals set default chat token   (or rule:<id>, tag:<tag>, agent:headless, chat_scope, policy_change)");
+    println!(
+        "change: rita approvals set default chat token   (or rule:<id>, tag:<tag>, agent:headless, chat_scope, chat_phrase, policy_change)"
+    );
     for e in report["errors"].as_array().into_iter().flatten() {
         println!("warning: {}", e.as_str().unwrap_or(""));
     }
@@ -908,12 +1059,76 @@ mod tests {
     }
 
     #[test]
+    fn only_an_exact_phrase_approves() {
+        for yes in ["approve", "Approve.", "  APPROVED! ", "i approve", "yes, approve", "approve all", "I approve the grant",
+                    "i approve the policy", "I approve of the policy.", "i  approve   of the grant!!"] {
+            assert!(approve_phrase(yes), "{yes:?}");
+        }
+        for no in ["approve it", "sure, approve", "yes approve", "approve?", "i approve the deploy", "approved\nand deploy",
+                   "<task-notification>approve</task-notification>", "please approve", "", "ok"] {
+            assert!(!approve_phrase(no), "{no:?}");
+        }
+        assert!(reply_codes("approve").is_empty(), "the bare phrase carries no code");
+    }
+
+    /// Seeded red: a phrase never answers production, a headless agent, a token-only ask, or
+    /// anything while the switch is off.
+    #[test]
+    fn a_phrase_answers_only_dev_chat_asks_with_the_switch_on() {
+        let chat: Vec<String> = vec!["chat".into(), "token".into()];
+        let token: Vec<String> = vec!["token".into()];
+        assert!(phrase_may_answer(true, "interactive", false, &chat));
+        assert!(!phrase_may_answer(false, "interactive", false, &chat), "off by default");
+        assert!(!phrase_may_answer(true, "interactive", true, &chat), "production");
+        assert!(!phrase_may_answer(true, "headless", false, &chat), "headless needs the code");
+        assert!(!phrase_may_answer(true, "interactive", false, &token), "token only");
+        assert!(!phrase_may_answer(true, "interactive", false, &["chat".into(), "deny".into()]));
+    }
+
+    #[test]
+    fn chat_phrase_is_off_by_default_and_read_from_the_operator_file_only() {
+        let mut c = config("chat_phrase = true", "");
+        assert_eq!(c.chat_phrase(), (false, "built-in".to_string()), "a profile layer does not count");
+        c.layers.push(Layer { name: OPERATOR_LAYER.into(), table: toml::from_str("chat_phrase = true").unwrap() });
+        assert!(c.chat_phrase().0);
+        c.layers.last_mut().unwrap().table = toml::from_str("chat_phrase = \"on\"").unwrap();
+        assert!(!c.chat_phrase().0, "only a boolean turns it on");
+        let rep = report(&c);
+        assert_eq!(rep["chat_phrase"], false);
+        assert!(rep["phrases"].as_array().unwrap().iter().any(|p| p == "i approve of the policy"));
+    }
+
+    #[test]
+    fn a_profile_that_sets_chat_phrase_is_ignored_with_a_warning() {
+        let text = "[profile]\nname = \"p\"\n[approvals]\nchat_phrase = true\ndefault = \"chat\"\n";
+        let dir = std::env::temp_dir().join(format!("rita-phrase-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("profiles/p")).unwrap();
+        std::fs::write(dir.join("profiles/p/profile.toml"), text).unwrap();
+        let home = rita_core::Home::at(&dir);
+        let profile = rita_core::profile::Profile::load("p", &home).unwrap();
+        let c = Config::load(Some(&profile));
+        assert!(c.errors.iter().any(|e| e.contains("chat_phrase is ignored in a profile")), "{:?}", c.errors);
+        assert!(c.layers[0].table.get("chat_phrase").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_policy_code_is_not_a_grant_code() {
+        let dir = std::env::temp_dir().join(format!("rita-pcode-{}", std::process::id()));
+        let home = rita_core::Home::at(&dir);
+        assert_ne!(policy_code(&home, "abc123").unwrap(), reply_code(&home, "abc123").unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn set_and_render_round_trip() {
         let mut t = toml::Table::new();
         set(&mut t, "default", &["chat".into(), "token".into()]).unwrap();
         set(&mut t, "tag:prod", &["token".into()]).unwrap();
         set(&mut t, "rule:no-sudo", &["deny".into()]).unwrap();
         set(&mut t, "chat_scope", &["session".into()]).unwrap();
+        set(&mut t, "chat_phrase", &["on".into()]).unwrap();
+        assert!(set(&mut t, "chat_phrase", &["yes".into()]).is_err());
         assert!(set(&mut t, "default", &["yolo".into()]).is_err());
         assert!(set(&mut t, "agent:robot", &["token".into()]).is_err());
         let back: toml::Table = toml::from_str(&render(&t)).unwrap();
@@ -941,6 +1156,7 @@ mod tests {
         assert!(check(&s, "g1", "operator").is_ok());
         record_mode(&s, "g2", &["chat".into(), "token".into()], 0);
         assert!(check(&s, "g2", "chat").is_ok());
+        assert!(check(&s, "g2", "chat:phrase").is_ok());
         record_mode(&s, "g2", &["token".into()], 0); // asked again in a stricter context
         assert!(check(&s, "g2", "chat").is_err());
         record_mode(&s, "g3", &["deny".into()], 0);
