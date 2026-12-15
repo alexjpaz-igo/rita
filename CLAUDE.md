@@ -56,7 +56,8 @@ One plugin: `target/release/rita test <name>`. One e2e scenario: `make e2e E2E=<
    migrations, e2e scenarios and conformance cases are discovered by directory. If adding one
    makes you edit a list, fix the discovery instead.
 7. **The core stays small and generic.** `crates/core` does not name or import a plugin, and has
-   line and dependency ceilings (`tools/ratchets.json`). No organisation identifiers and no vendor
+   dependency ceilings and a ceiling on the released binary's size (`tools/ratchets.json`); there is
+   no line ceiling: keep its responsibilities few, not its lines few. No organisation identifiers and no vendor
    model names on `main`: models are aliases (`local`, `fast`, `balanced`, `deep`).
 8. **Every guard has a red test:** one input it stops, next to one it lets through.
 9. **Local only.** Nothing binds beyond 127.0.0.1 or a Unix socket. Tests use no network.

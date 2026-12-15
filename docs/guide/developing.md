@@ -40,7 +40,7 @@ baseline measured on a full build, so `make perf-trend` and `make perf-baseline`
 | A Rust plugin | Only that crate | `rita test <name>` | Normal review |
 | A new plugin | No, unless it is Rust | `rita plugin new <kind> <name>` gives you one that already passes | Normal review |
 | An agent definition | No | `rita agent test <id>` (planned) | Normal review |
-| The core (`crates/core`) | Yes, the core | `make check`, which includes the core-loop scenarios (`make e2e`) | Maintainers. Its line count and dependency count have ceilings in `tools/ratchets.json` |
+| The core (`crates/core`) | Yes, the core | `make check`, which includes the core-loop scenarios (`make e2e`) | Maintainers. Its dependency count and the released binary's size have ceilings in `tools/ratchets.json` (`make size`, full builds only); it has no line ceiling |
 | The wire protocol (`proto/`) | Yes, and every SDK | The conformance suite | Maintainers |
 
 If you can do it as a plugin or a profile, do. Changes to the core and the protocol are slow on purpose.

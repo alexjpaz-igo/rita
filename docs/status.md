@@ -203,11 +203,13 @@ in `tests/test_raw_policy.py`, and e2e `95-infra-raw-guards`. They match the pro
 
 ## Ratchet raises awaiting owner sign-off
 
+The line ceiling on `crates/core` was removed on 2026-12-15 at the owner's request: lines were a proxy. What is kept is what it stood for: the core's dependency ceilings, the check that it imports no plugin, and a new ceiling on the released binary (`binary_bytes_max`, 9,600,000 bytes; v0.6.0's x86_64 Linux binary is 8,713,016).
+
 | Ratchet | From | To | Why |
 | --- | --- | --- | --- |
-| `core_lines_max` | 3700 | 3730 | Approval modes: the core's ask step calls the binary's `Asker` (trait, three answers, the decide step), profiles carry `[approvals]` and `[targets]`, and both count as policy facts so a profile edit to them waits for the operator; the command is split into argv once per event, so the added argv rule costs no second parse. The mode logic, the chat observer and the `[approvals]` merge live in `crates/cli` |
+| `core_lines_max` (removed) | 3700 | 3730 | Approval modes: the core's ask step calls the binary's `Asker` (trait, three answers, the decide step), profiles carry `[approvals]` and `[targets]`, and both count as policy facts so a profile edit to them waits for the operator; the command is split into argv once per event, so the added argv rule costs no second parse. The mode logic, the chat observer and the `[approvals]` merge live in `crates/cli` |
 | `workspace_total_deps_max` | 60 | 68 | HTTPS for the `forge` plugin: `rustls` with the `ring` provider and the bundled `webpki-roots` adds `rustls`, `rustls-webpki`, `rustls-pki-types`, `ring`, `untrusted`, `getrandom`, `subtle`, `zeroize`, `webpki-roots` (`once_cell` was already in). Only `rita-forge` (and the gate, which links it) depends on them; the core's own counts are unchanged. Signed off by the owner on 2026-12-13 |
-| `core_lines_max` | 3730 | 3752 | Phase 5 infra and approval modes together: the `grants.check` api verb (`crates/core/src/host.rs`, 22 lines after it was trimmed to share the `record` helper) fits under 3700 alone, and approval modes fits under 3730 alone, but not both. Nothing else was added |
+| `core_lines_max` (removed) | 3730 | 3752 | Phase 5 infra and approval modes together: the `grants.check` api verb (`crates/core/src/host.rs`, 22 lines after it was trimmed to share the `record` helper) fits under 3700 alone, and approval modes fits under 3730 alone, but not both. Nothing else was added |
 
 ## Phase 6: learning and sharing (plus two things beyond v1)
 
