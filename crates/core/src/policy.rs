@@ -54,6 +54,8 @@ struct RawRule {
     grant: Option<String>,
     #[serde(default)]
     switch: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
 }
 
 /// What the virtual field `argv` is matched against: one line per simple command of a shell
@@ -98,6 +100,8 @@ pub struct Rule {
     pub grant: Option<String>,
     /// Core rules only: the profile switch that turns the rule on. None means always on.
     pub switch: Option<String>,
+    /// Applies only to a call whose targets carry one of these tags (the asker resolves them). Empty: any call.
+    pub tags: Vec<String>,
     /// Hash of the rule as written, for `inspect` and drift reports.
     pub hash: String,
 }
@@ -166,7 +170,8 @@ pub fn parse(json: &str, layer: Layer, source: &str) -> Result<Vec<Rule>, String
                 .transpose()
         };
         let hash = crate::util::sha256_hex(
-            format!("{}|{:?}|{:?}|{:?}|{:?}|{:?}", r.id, r.event, r.tool, r.field, r.pattern, r.grant).as_bytes(),
+            format!("{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}", r.id, r.event, r.tool, r.field, r.pattern, r.grant, r.tags)
+                .as_bytes(),
         );
         out.push(Rule {
             tool: compile("tool", &r.tool)?,
@@ -180,6 +185,7 @@ pub fn parse(json: &str, layer: Layer, source: &str) -> Result<Vec<Rule>, String
             fix: r.fix,
             grant: r.grant,
             switch: r.switch,
+            tags: r.tags,
             hash: hash[..16].to_string(),
         });
     }

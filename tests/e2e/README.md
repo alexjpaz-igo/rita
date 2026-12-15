@@ -20,6 +20,7 @@ fail is itself a failure.
 | `08-daemon-down` | The hook client enforces core, profile policy and built-ins in-process and restarts the daemon |
 | `09-deny-only-layering` | A profile cannot allow, redefine or switch off what is above it; an invalid profile denies |
 | `10-operator-token` | An agent cannot approve: not by command, not by socket, not by reading the token |
+| `42-repo-tags` | A call carries the tags of its checkout's git `origin`: a rule with `"tags": ["igo-org"]` refuses `gh issue create` in an InspectionGo checkout and with `-R InspectionGo/...`, and is nothing in a HavenSandbox checkout; under warn-only it warns only where it applies |
 | `50-deploy-single` | `rita deploy single` goes through the `compose` provider (fake `docker`): plan, apply with the plan's hash, verify, all audited; on a `prod` machine the apply waits for the operator; a compose file that publishes a port is never brought up |
 | `51-infra-verbs` | Infra verbs on `fake-infra`, `k3s` and `fly` (fake `kubectl` and `fly`) are audited; a write on a `prod` target is refused until the operator approves, a grant id forged in the arguments changes nothing; `rita deploy k3s` |
 | `11-review-receipt` | `review.run` signs a blocking and a clean `receipt/v1` with a key from the secret store; runs are audited and metered; a forged receipt does not verify |

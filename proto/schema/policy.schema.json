@@ -57,6 +57,11 @@
             "type": "string",
             "pattern": "^[a-z0-9][a-z0-9-]*$",
             "description": "Core layer only: the profile switch that turns this rule on. Until v1.0.0 a core rule with a switch applies only when the active profile sets it to shadow or enforce."
+          },
+          "tags": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+            "description": "Applies only to a call whose targets carry one of these tags: targets the call names, and the owner/repo of the git origin of its working directory. Empty or absent: every call."
           }
         }
       }
