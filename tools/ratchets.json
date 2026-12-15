@@ -1,6 +1,6 @@
 {
   "comment": "Ceilings only go down, or up with a reason in the commit message. Checked by tools/ratchets.py.",
-  "core_lines_max": 4000,
+  "binary_bytes_max": 9600000,
   "core_direct_deps_max": 8,
   "core_total_deps_max": 46,
   "workspace_total_deps_max": 68,

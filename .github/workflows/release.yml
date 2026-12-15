@@ -141,6 +141,7 @@ jobs:
       - name: Smoke test
         run: |
           if [ "${{ matrix.cross }}" = zig ]; then python3 tools/check_binary.py "$BIN"; else "$BIN" --version; fi
+          python3 tools/ratchets.py --binary "$BIN"
       - name: Package
         run: |
           # One tarball per channel being published: install.sh expects rita-beta-<target> on the
