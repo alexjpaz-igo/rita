@@ -20,6 +20,10 @@ commit in a lock file, and switches the whole set at once. Before it switches, i
 profile against the new set and judges that one load against the approved policy: one diff, one
 decision, one approval if it loosens. The daemon never sees a half-updated machine.
 
+Local development is not traded for this. A module can still come from a working tree that reloads
+on save (`link`), an edit across several repositories can be judged as one (`link --hold`), and a
+throwaway daemon can try a change away from the live policy (`rita dev --module`).
+
 ## What goes wrong today
 
 A worked example, with neutral names. Module `core-pack` ships plugin `voice`. A merge moves `voice`
