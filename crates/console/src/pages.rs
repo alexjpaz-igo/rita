@@ -240,6 +240,24 @@ pub fn login(c: &Chrome, next: &str, problem: Option<&str>) -> String {
     )
 }
 
+/// A one-time sign-in link: one button that uses the code up, or why the link is no good.
+pub fn login_link(c: &Chrome, code: &str, problem: Option<&str>) -> String {
+    let body = match problem {
+        Some(p) => format!(
+            "<p class=\"flash err\" role=\"alert\">{}</p><div class=\"card\"><p><a href=\"/login\">Sign in with the operator \
+             token</a> instead.</p></div>",
+            esc(p)
+        ),
+        None => format!(
+            "<div class=\"card\"><p>This link from <span class=\"mono\">rita console link</span> signs this browser in as the \
+             operator. It works once.</p><form method=\"post\" action=\"/login/{code}\" class=\"row\">\
+             <button class=\"go\">Sign in</button></form></div>",
+            code = esc(code)
+        ),
+    };
+    layout(c, "Sign in", &body)
+}
+
 /// One row per session seen in `records`.
 fn sessions(records: &[ActivityRecord], now_ms: i64) -> String {
     #[derive(Default)]

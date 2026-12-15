@@ -1,7 +1,8 @@
 //! The resident daemon: one engine, one Unix socket, one JSON object per line each way.
 //!
 //! Requests: `event` and `turn_end` (through the session tracker, `sessions.rs`), `explain`, `inspect`, `invoke`, `grant`, `agent`, `ping`, `reload`, `shutdown`.
-//! The daemon also owns the headless agent supervisor (`runner.rs`).
+//! The daemon also owns the headless agent supervisor (`runner.rs`) and, with `[console] enabled`,
+//! the console (`console_host.rs`).
 //! The socket is mode 0600 and never leaves the machine.
 
 use crate::app;
@@ -51,6 +52,8 @@ pub fn serve(home: Home) -> Result<(), String> {
     if let Some(e) = &loaded.error {
         eprintln!("rita daemon: the profile is invalid, tool calls will be denied: {e}");
     }
+    // `[console] enabled = true`: the console lives and dies with this process.
+    crate::console_host::start_in_daemon(&home);
     let tracker = Arc::new(Tracker::daemon());
     {
         // Sessions an earlier daemon left open end now; then sweep for idle and exited agents.
@@ -139,7 +142,8 @@ fn handle(op: &str, request: &Value, engine: &Engine, tracker: &Tracker, agents:
         "agent" => agents.handle(request),
         "ping" => {
             json!({"ok": true, "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION"), "build": env!("RITA_VERSION"),
-                         "profile": engine.loaded().profile.as_ref().map(|p| p.name.clone())})
+                         "profile": engine.loaded().profile.as_ref().map(|p| p.name.clone()),
+                         "console": crate::console_host::state()})
         }
         "reload" => {
             engine.reload();

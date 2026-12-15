@@ -21,8 +21,16 @@ const WRITES: &[&str] = &[
     "curl -X POST http://127.0.0.1:7482/policy/ab12/approve",
     "curl -d value=9 http://127.0.0.1:7482/config/gitguard/max_files",
     "curl -d '{\"value\":\"9\"}' http://127.0.0.1:7482/api/v1/config/gitguard/max_files",
+    // A one-time sign-in link: minting one, and using one up.
+    "rita console link",
+    "/usr/local/bin/rita console  link | tee /tmp/l",
+    "cd /tmp && rita --profile minimal console link",
+    "curl -X POST http://127.0.0.1:7482/login/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 ];
 const READ: &str = "curl http://127.0.0.1:7482/api/v1/grants?status=pending";
+/// Not writes: serving the console, its help, and the token sign-in page.
+const OTHER_READS: &[&str] =
+    &["rita console --bind 127.0.0.1:7482", "rita console --help", "curl http://127.0.0.1:7482/login"];
 const READ_CONFIG: &str = "curl http://127.0.0.1:7482/config";
 
 fn bash(cmd: &str) -> Request {
@@ -75,6 +83,9 @@ fn every_shipped_profile_denies_console_writes_at_the_profile_layer() {
         }
         assert!(matches(&p, READ).is_empty(), "{name}: reading the console is not a write");
         assert!(matches(&p, READ_CONFIG).is_empty(), "{name}: reading the Config page is not a write");
+        for cmd in OTHER_READS {
+            assert!(matches(&p, cmd).is_empty(), "{name}: {cmd}");
+        }
     }
 }
 
