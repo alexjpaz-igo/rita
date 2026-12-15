@@ -3,6 +3,7 @@
 //! Subcommands live one per file in `src/commands/`; `build.rs` registers them.
 
 mod app;
+mod console_host;
 mod daemon;
 mod runner;
 mod sandbox;

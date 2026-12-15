@@ -93,6 +93,8 @@ fn snapshot(deny_limit: usize) -> Result<Value, String> {
         .map(|p| json!({"name": p["name"], "switch": p["switch"], "required": p["required"], "state": p["state"]}))
         .collect();
     let profile = &report["profile"];
+    let console = crate::console_host::status(&home, up.as_ref());
+    let console_url = console["url"].as_str().map(str::to_string);
     Ok(json!({
         "daemon": {"up": up.is_some(), "pid": up.as_ref().map(|p| p["pid"].clone())},
         "profile": if profile.is_null() { Value::Null } else {
@@ -105,11 +107,17 @@ fn snapshot(deny_limit: usize) -> Result<Value, String> {
         "grants": {"pending": pending, "active": active},
         "spend": report["spend"],
         "denies": denies,
+        "console": console,
         "approve": {
             "how": "The operator approves in their own terminal: `rita grant approve <id>`. An agent cannot.",
-            "console": std::env::var("RITA_CONSOLE_URL").unwrap_or_else(|_| CONSOLE.to_string()),
+            "console": console_url.or_else(|| std::env::var("RITA_CONSOLE_URL").ok()).unwrap_or_else(|| CONSOLE.to_string()),
         },
     }))
+}
+
+/// The console as the daemon reports it, or what config.toml says when no daemon answers.
+pub fn daemon_console(home: &rita_core::Home) -> Value {
+    crate::console_host::status(home, daemon::ping(home).as_ref())
 }
 
 fn usd(v: &Value) -> String {
@@ -129,6 +137,9 @@ fn line(s: &Value) -> String {
 
 fn print_text(s: &Value) {
     println!("{}", line(s));
+    if s["console"]["state"] != "off" {
+        println!("console: {}", crate::console_host::describe(&s["console"]));
+    }
     if let Some(e) = s["error"].as_str() {
         println!("\nthe profile does not load; tool calls are denied until it is fixed:\n  {e}");
     }

@@ -30,38 +30,63 @@ pub fn command() -> Command {
         .long_about(
             "Serve the console. It listens on 127.0.0.1 or ::1, or on this node's tailnet address as `tailscale ip` \
              reports it; any other address stops it from starting. Reading is open to this machine and to allowed \
-             tailnet users. Approving, denying, revoking and moving a dial need the operator token: sign in at /login.",
+             tailnet users. Approving, denying, revoking and moving a dial need the operator token: sign in at /login, \
+             or open a link from `rita console link`. Settings come from [console] in config.toml; a flag replaces \
+             its key for this run. With [console] enabled = true the daemon serves the console itself.",
         )
-        .arg(Arg::new("bind").long("bind").value_name("IP:PORT").default_value(rita_console::DEFAULT_BIND))
+        .args_conflicts_with_subcommands(true)
+        .arg(Arg::new("bind").long("bind").value_name("IP:PORT").help("Address to listen on (default: [console] bind, else 127.0.0.1:7482)"))
         .arg(many("allow-user", "LOGIN", "Tailnet login that may use the console from another node"))
         .arg(many("allow-tag", "TAG", "Tailnet tag that may use the console from a tagged node"))
         .arg(many("host", "NAME[:PORT]", "Extra Host name to answer to, such as the name `tailscale serve` publishes"))
+        .subcommand(Command::new("link").about(
+            "Print a one-time sign-in link for the console (operator terminal only; good once, for 5 minutes)",
+        ))
 }
 
 pub fn run(m: &ArgMatches) -> i32 {
-    let bind = m.get_one::<String>("bind").expect("defaulted");
-    let Ok(addr) = bind.parse() else {
-        eprintln!("rita: --bind {bind:?} is not an IP address and port. Fix: use 127.0.0.1:<port> or this node's tailnet address.");
-        return 2;
+    if let Some(("link", _)) = m.subcommand() {
+        return link();
+    }
+    let home = app::home();
+    let settings = match crate::console_host::load(&home) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("rita: {e}");
+            return 2;
+        }
     };
-    let list = |name: &str| m.get_many::<String>(name).map(|v| v.cloned().collect()).unwrap_or_default();
-    let mut cfg = rita_console::Config::new(addr);
-    cfg.allow_users = list("allow-user");
-    cfg.allow_tags = list("allow-tag");
-    cfg.extra_hosts = list("host");
-    // One operator token for the console and `rita grant`.
-    cfg.token_path = operator::token_path();
+    let addr = match m.get_one::<String>("bind") {
+        Some(bind) => match bind.parse() {
+            Ok(a) => a,
+            Err(_) => {
+                eprintln!("rita: --bind {bind:?} is not an IP address and port. Fix: use 127.0.0.1:<port> or this node's tailnet address.");
+                return 2;
+            }
+        },
+        None => match crate::console_host::resolve(&settings, rita_console::discover_tailscale().as_ref()) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("rita: {e}");
+                return 2;
+            }
+        },
+    };
+    let list = |name: &str| m.get_many::<String>(name).map(|v| v.cloned().collect::<Vec<String>>());
+    let mut cfg = crate::console_host::config(&settings, addr, &home);
+    // One operator token for the console and `rita grant`. A flag replaces its config key.
+    cfg.allow_users = list("allow-user").unwrap_or(cfg.allow_users);
+    cfg.allow_tags = list("allow-tag").unwrap_or(cfg.allow_tags);
+    cfg.extra_hosts = list("host").unwrap_or(cfg.extra_hosts);
     // The bind rule runs first: a refused address must not even open the store.
     if let Err(e) = rita_console::check_bind(&addr) {
         eprintln!("rita: {e}");
         return 2;
     }
-    let home = app::home();
-    let store = match app::open_store(&home) {
-        Ok(s) => s,
+    let data = match store_data(home) {
+        Ok(d) => d,
         Err(e) => return app::fail(e),
     };
-    let data = Arc::new(StoreData { home, store, engine: Mutex::new(None) });
     match rita_console::start(cfg, data, rita_console::discover_tailscale()) {
         Ok(running) => {
             // The readiness line: printed only once the socket is listening.
@@ -75,6 +100,48 @@ pub fn run(m: &ArgMatches) -> i32 {
             e.exit_code()
         }
     }
+}
+
+/// This instance's data for a console: the store, and the engine's report through the daemon.
+pub fn store_data(home: Home) -> Result<Arc<dyn ConsoleData>, String> {
+    let store = app::open_store(&home)?;
+    Ok(Arc::new(StoreData { home, store, engine: Mutex::new(None) }))
+}
+
+/// `rita console link`: the operator's terminal only, and the operator token, as for `rita grant
+/// approve`. The link's record is keyed by the token, so only a console holding it redeems it.
+fn link() -> i32 {
+    let env = |k: &str| std::env::var(k).ok();
+    if let Err(e) = rita_core::grants::ensure_operator(std::io::IsTerminal::is_terminal(&std::io::stdin()), &env) {
+        return app::fail(e.replace("issues grants", "makes sign-in links"));
+    }
+    let token = match operator::load_or_create().and_then(|t| operator::verify(Some(&t)).map(|()| t)) {
+        Ok(t) => t,
+        Err(e) => return app::fail(e),
+    };
+    let home = app::home();
+    let code = match rita_console::link::mint(&crate::console_host::links_dir(&home), &token, util::now_ms()) {
+        Ok(c) => c,
+        Err(e) => return app::fail(format!("the sign-in link could not be stored: {e}")),
+    };
+    let running = crate::commands::status::daemon_console(&home);
+    let base = match running["url"].as_str() {
+        Some(url) => url.to_string(),
+        None => {
+            eprintln!("rita: the console is not running here ({}).", crate::console_host::describe(&running));
+            let settings = crate::console_host::load(&home).unwrap_or_default();
+            match crate::console_host::resolve(&settings, rita_console::discover_tailscale().as_ref()) {
+                Ok(a) => {
+                    eprintln!("rita: the link names the configured address; it works once a console runs there.");
+                    format!("http://{a}")
+                }
+                Err(e) => return app::fail(e),
+            }
+        }
+    };
+    println!("{base}/login/{code}");
+    eprintln!("Good once, for 5 minutes. Open it on the device you sign in from; never paste it into an agent's session.");
+    0
 }
 
 struct StoreData {

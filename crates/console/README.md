@@ -1,7 +1,7 @@
 # rita-console
 
 The rita console: one small web server for Activity, Grants, Rules, Policy changes, Usage, Dials, Config, Evals and Plugins.
-A library (`rita_console`) plus a standalone binary (`rita-console`). Depends on `serde_json` only;
+A library (`rita_console`) plus a standalone binary (`rita-console`). Depends on `serde_json` and `sha2` only;
 the HTTP server is `std::net`, one thread per connection.
 
 ## Rules it enforces
@@ -13,7 +13,8 @@ the HTTP server is `std::net`, one thread per connection.
 | Host | `src/guard.rs` | Every request, `/healthz` included: `Host` must be this server (or a configured `--host` name), else 421. |
 | Origin | `src/guard.rs` | Every non-GET: an `Origin` that is not this server, or `Sec-Fetch-Site: cross-site`, is 403. |
 | Caller | `src/guard.rs`, `src/tailnet.rs` | Loopback or this node's own address is `local`. Another tailnet peer is resolved with `tailscale whois --json` (3 s limit, cached 60 s) and must be in `--allow-user` or `--allow-tag`; any failure is 403. A tailnet bind with an empty allowlist does not start. |
-| Operator token | `src/token.rs`, `src/guard.rs` | Every write (approve, deny, revoke a grant; move a dial; change plugin config) needs the operator token: `X-Rita-Operator-Token` / `Authorization: Bearer`, or the `rita_op` session cookie from `/login` together with an `Origin`. Reads are open to local and allowlisted callers. Loopback alone never authorises a write, because an agent on the machine can reach loopback too. An agent's shell call to a write route (`/dials/`, `/config/`, the grant and policy decisions) is also denied before it runs by `no-console-write`, a rule of the `minimal` profile (on in every shipped profile; not a core rule, so absent with no profile). |
+| Operator token | `src/token.rs`, `src/guard.rs` | Every write (approve, deny, revoke a grant; move a dial; change plugin config) needs the operator token: `X-Rita-Operator-Token` / `Authorization: Bearer`, or the `rita_op` session cookie from `/login` or a one-time link, together with an `Origin`. A session belongs to the caller that opened it (a tailnet login, a `tailscale serve` user, or this machine) and lasts `Config::session_ms` (12 hours by default, 24 at most; more does not start). Reads are open to local and allowlisted callers. Loopback alone never authorises a write, because an agent on the machine can reach loopback too. An agent's shell call to a write route is also denied before it runs by `no-console-write`, a rule of the `minimal` profile (on in every shipped profile; not a core rule, so absent with no profile). |
+| Sign-in links | `src/link.rs`, `src/routes/session.rs` | `rita console link` (operator terminal and token) writes a record to `Config::links_dir`: a file named by the SHA-256 of a 32-byte code, mode 0600, holding the expiry and an HMAC of code and expiry keyed by the operator token, never the code. `GET /login/<code>` shows one button and changes nothing; `POST /login/<code>` claims the record (one rename: one caller wins), checks the HMAC and the five-minute expiry, and opens a session. A record written without the token, a used, expired or malformed code is 403. The cookie is `HttpOnly; SameSite=Strict`, plus `Secure` when `X-Forwarded-Proto: https` or an https `Origin` says the request came over https. |
 | Grants | `src/grants.rs` | Approve for the asking session or for a duration; both end within 8 hours. A longer duration is 400, not shortened. Only pending asks are approved or denied; only active grants are revoked. |
 | Policy changes | `src/routes/policy.rs` | A saved change to the profile or policy files that loosens the policy in force is not applied; it waits on `/policy` with a diff of the effective policy. Approve or reject needs the operator token. The id in the request must be the change that waits (else 409), so the operator approves the diff they were shown. |
 | Dials | `src/dials.rs`, `src/routes/dials.rs` | Guardrail and masking dials cannot be moved from the console; a budget can go down, never up; a free dial keeps its kind (a number stays a number). A move that passes is handed to the backend as a policy edit: tightening applies at once, loosening waits on `/policy` for the operator. The answer says which (`applied`, `policy_change`). |
@@ -29,7 +30,7 @@ when others can read it, or when it sits inside a `--workspace` directory or any
 
 HTML (server-rendered, no script, CSP `default-src 'none'`; follows the device's dark mode; tables
 fold into cards on a narrow screen): `/activity`, `/grants`, `/rules`, `/usage`, `/dials`, `/config`, `/evals`,
-`/plugins`, `/policy`, `/login`. The navigation is built from each route file's `//! nav:` line. Form posts: `/login`, `/logout`, `/grants/{id}/approve|deny|revoke`,
+`/plugins`, `/policy`, `/login`, `/login/<code>`. The navigation is built from each route file's `//! nav:` line. Form posts: `/login`, `/login/<code>`, `/logout`, `/grants/{id}/approve|deny|revoke`,
 `/policy/{id}/approve|reject`, `/dials/{name}`, `/config/{plugin}/{key}` (`value`), `/config/{plugin}` (`key`, `value`: add a key).
 
 JSON under `/api/v1`:
@@ -80,8 +81,13 @@ it. A route that changes anything calls `c.operator()?` first.
 
 ## Run
 
+With `[console] enabled = true` in config.toml the daemon serves the console from `rita up` to
+`rita down` (`crates/cli/src/console_host.rs` reads the table; see `docs/guide/deploying.md`), and
+`rita status` shows its URL or why it is not running.
+
 ```sh
-rita console                                   # http://127.0.0.1:7482 over this instance's store
+rita console                                   # in the foreground: [console] settings, flags override them
+rita console link                              # a one-time sign-in link (operator terminal only)
 cargo run -p rita-console -- --demo            # the same pages over synthetic data, without the core
 ```
 
@@ -95,7 +101,7 @@ tests/e2e/run.py console-config                 # a config edit: a new key appli
 
 Covered: bind matrix, Host and Origin, token required for writes, whois allowlist against the stub
 `tests/e2e/fixtures/tailscale-stub/tailscale`, grant approve/deny/revoke/expiry/cap, dial limits, config limits (type kept, secret-like keys masked, parent's
-values and shipped profiles read-only) and every page rendering. One test uses `unshare -n` and `python3` for a real socket on a tailnet-range
+values and shipped profiles read-only), every page rendering, and one-time links (once, expiry, forged record, tailnet binding: `tests/link.rs`). One test uses `unshare -n` and `python3` for a real socket on a tailnet-range
 address and prints `tailnet-bind: SKIPPED` when they are missing.
 
 ## Not done
@@ -104,6 +110,4 @@ address and prints `tailnet-bind: SKIPPED` when they are missing.
   there is no remote store to serve.
 - Evals shows no live scores and no variant comparison: nothing on an instance stores them. No channel or
   notifier announcement of a decision; the audit row is the record.
-- The operator signs in by pasting the token; there is no one-time code.
-- Flags only; nothing reads console settings from a config file.
 - Not run against a real Tailscale.

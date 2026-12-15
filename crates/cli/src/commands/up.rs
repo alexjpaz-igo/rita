@@ -20,6 +20,7 @@ pub fn run(m: &ArgMatches) -> i32 {
     }
     if let Some(p) = daemon::ping(&home) {
         println!("rita is already up: pid {} on {}", p["pid"], home.socket().display());
+        print_console(&p);
         return 0;
     }
     if let Err(e) = app::spawn_daemon(&home) {
@@ -30,9 +31,18 @@ pub fn run(m: &ArgMatches) -> i32 {
         if let Some(p) = daemon::ping(&home) {
             let profile = p["profile"].as_str().unwrap_or("none (core only)").to_string();
             println!("rita is up: pid {} on {} (profile: {profile})", p["pid"], home.socket().display());
+            print_console(&p);
             return 0;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
     app::fail(format!("the daemon did not answer; see {}", home.state.join("daemon.log").display()))
+}
+
+/// The daemon's console, when config.toml turns it on: its URL, or why it did not start.
+fn print_console(ping: &serde_json::Value) {
+    let console = &ping["console"];
+    if console.is_object() && console["state"] != "off" {
+        println!("console: {}", crate::console_host::describe(console));
+    }
 }

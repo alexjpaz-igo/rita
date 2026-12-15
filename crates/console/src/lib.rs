@@ -17,6 +17,7 @@ pub mod dials;
 pub mod grants;
 pub mod guard;
 pub mod http;
+pub mod link;
 pub mod pages;
 pub mod router;
 pub mod tailnet;
@@ -56,6 +57,10 @@ pub struct Config {
     pub token_path: PathBuf,
     /// Workspaces agents work in. The token is refused inside any of them.
     pub workspaces: Vec<PathBuf>,
+    /// Where one-time sign-in links are kept (`link`). `None`: links are not taken.
+    pub links_dir: Option<PathBuf>,
+    /// How long an operator session lasts, in milliseconds (24 hours at most).
+    pub session_ms: i64,
 }
 
 impl Config {
@@ -67,6 +72,8 @@ impl Config {
             extra_hosts: Vec::new(),
             token_path: token::default_path(),
             workspaces: Vec::new(),
+            links_dir: None,
+            session_ms: guard::SESSION_MS,
         }
     }
 }
@@ -108,7 +115,7 @@ pub struct State {
     pub tailscale: Arc<dyn tailnet::Tailscale>,
     pub whois: tailnet::WhoisCache,
     pub(crate) token: String,
-    pub(crate) sessions: Mutex<HashMap<String, i64>>,
+    pub(crate) sessions: Mutex<HashMap<String, guard::Session>>,
     /// Milliseconds since the epoch. Replaceable so tests can move time.
     pub clock: Box<dyn Fn() -> i64 + Send + Sync>,
 }
@@ -132,6 +139,12 @@ impl State {
                 "refusing to serve on the tailnet address {} with an empty allowlist: nobody could use it and an empty \
                  list must never mean everybody. Fix: pass --allow-user <login> for each operator.",
                 cfg.bind.ip()
+            )));
+        }
+        if cfg.session_ms <= 0 || cfg.session_ms > guard::MAX_SESSION_MS {
+            return Err(StartError::Other(format!(
+                "an operator session of {} hours is refused: it is at most 24. Fix: set [console] session_hours to 24 or less.",
+                cfg.session_ms as f64 / 3_600_000.0
             )));
         }
         let token = token::load_or_create(&cfg.token_path, &cfg.workspaces).map_err(StartError::Other)?;
