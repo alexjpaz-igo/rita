@@ -902,14 +902,16 @@ fn turning_warn_only_on_is_a_loosening_that_waits_for_the_operator() {
     assert_eq!(e.handle(bash("curl x")).decision, "deny");
 
     f.profile("[policy]\nfiles = [\"policy/p.json\"]\n[switches]\nenforcement = \"shadow\"\n");
-    // A running engine keeps the policy in force; a cold start has none and denies. Neither lets the
-    // unapproved switch through.
+    // A running engine keeps the policy in force; a cold start puts the approved policy back from
+    // the store. Neither lets the unapproved switch through, and neither denies everything.
     e.reload();
     assert_eq!(e.handle(bash("curl x")).decision, "deny");
     let cold = configured(&f, store.clone());
-    let out = cold.handle(bash("ls"));
-    assert_eq!((out.decision.as_str(), out.rule.as_str()), ("deny", "profile-invalid"));
+    let out = cold.handle(bash("curl x"));
+    assert_eq!((out.decision.as_str(), out.rule.as_str()), ("deny", "no-curl"));
     assert!(out.context.iter().all(|c| !c.contains("not blocked")), "{:?}", out.context);
+    assert_eq!(cold.handle(bash("ls")).decision, "allow");
+    assert_eq!(cold.inspect()["kept"], true);
 
     // Approved, it applies: the deny becomes a warning.
     let pending: Value = serde_json::from_str(&store.kv_get("core", "policy.pending").unwrap().unwrap()).unwrap();
@@ -949,11 +951,15 @@ fn a_reload_that_loosens_waits_and_one_that_tightens_applies() {
     assert!(diff.contains("removed: rule no-curl") && diff.contains("added: rule no-scp"), "{diff}");
     assert!(audit(&e).iter().any(|r| r.body.decision == "policy_pending"));
 
-    // A process that starts with the loosened files has no last good policy: it denies.
+    // A process that starts with the loosened files keeps the approved policy, read from the store:
+    // the removed rule still denies, what it allows is allowed, and the change still waits.
     let cold = configured(&f, store.clone());
-    let out = cold.handle(bash("ls"));
-    assert_eq!((out.decision.as_str(), out.rule.as_str()), ("deny", "profile-invalid"));
-    assert!(out.reason.contains("rita policy approve"), "{}", out.reason);
+    assert_eq!((decision(&cold, "curl x"), decision(&cold, "ls")), ("deny".to_string(), "allow".to_string()));
+    assert_eq!(cold.handle(bash("curl x")).rule, "no-curl");
+    let report = cold.inspect();
+    assert!(report["kept"] == true && report["held"].as_str().unwrap().contains(&id), "{report}");
+    assert!(report["alerts"].to_string().contains("the policy the operator approved is enforced"), "{report}");
+    assert_eq!(report["pending"]["id"], id.as_str(), "keeping the approved policy approves nothing");
 
     // The operator's approval (the facts of the pending change become the approved ones) applies it.
     let pending: Value = serde_json::from_str(&store.kv_get("core", "policy.pending").unwrap().unwrap()).unwrap();
@@ -1010,6 +1016,154 @@ fn a_broken_file_leaves_the_last_good_policy_in_force() {
     e.reload();
     assert_eq!(e.handle(bash("wget x")).decision, "deny");
     assert!(e.inspect()["held"].is_null());
+}
+
+fn kv(store: &Arc<dyn Store>, key: &str) -> Value {
+    store.kv_get("core", key).unwrap().map(|t| serde_json::from_str(&t).unwrap()).unwrap_or(Value::Null)
+}
+
+fn put(store: &Arc<dyn Store>, key: &str, v: &Value) {
+    store.kv_put("core", key, &v.to_string(), 0).unwrap();
+}
+
+fn with_rules(f: &Fixture, list: &[&str]) {
+    f.write("profiles/test/policy/p.json", &format!("{{\"rules\":[{}]}}", list.join(",")));
+    f.profile("[policy]\nfiles = [\"policy/p.json\"]\n");
+}
+
+/// Seeded red: a rule that hashes differently in a new release, while its file is unchanged, is not
+/// a change: the new release applies it and records `policy_rehashed`. The hash an earlier release
+/// gave it is recognised; any other moved hash counts only when every source is byte-identical.
+#[test]
+fn a_rule_that_only_hashes_differently_is_not_a_change() {
+    let f = Fixture::new();
+    with_rules(&f, &[NO_CURL, NO_WGET]);
+    let store: Arc<dyn Store> = Arc::new(SqliteStore::open(&f.dir.join("state/rita.db")).unwrap());
+    let e = configured(&f, store.clone());
+    let current = kv(&store, "policy.approved");
+    assert!(kv(&store, "policy.snapshot")["sources"].as_object().is_some_and(|s| !s.is_empty()));
+    let legacy = e.loaded().policy.rules().iter().find(|r| r.id == "no-curl").unwrap().legacy[0].clone();
+    drop(e);
+    // As an earlier release recorded it: no-curl by the 0.7.0 formula, no-wget by one nobody knows.
+    let mut old = current.clone();
+    old["rule no-curl"] = json!(format!("profile test {legacy}"));
+    old["rule no-wget"] = json!("profile test 0000000000000000");
+    put(&store, "policy.approved", &old);
+
+    let e = configured(&f, store.clone());
+    let report = e.inspect();
+    assert!(report["pending"].is_null() && report["held"].is_null() && report["kept"] == false, "{report}");
+    assert_eq!(kv(&store, "policy.approved"), current, "the approved policy moves to this release's hashes");
+    assert_eq!(report["rehashed"]["rules"].as_array().map(Vec::len), Some(2), "{report}");
+    let row = audit(&e).into_iter().find(|r| r.body.decision == "policy_rehashed").expect("audited");
+    assert!(
+        row.body.detail.contains("rule no-curl") && row.body.detail.contains("rule no-wget"),
+        "{}",
+        row.body.detail
+    );
+    assert_eq!((e.handle(bash("curl x")).decision.as_str(), e.handle(bash("ls")).decision.as_str()), ("deny", "allow"));
+    drop(e);
+
+    // Red: the same moved hash with a file that changed by one byte is a change, and it waits.
+    put(&store, "policy.approved", &old);
+    f.write("profiles/test/policy/p.json", &format!("{{\"rules\":[{NO_CURL},{NO_WGET}]}}\n"));
+    let e = configured(&f, store.clone());
+    let diff = e.inspect()["pending"]["diff"].to_string();
+    assert!(diff.contains("changed: rule no-wget") && !diff.contains("rule no-curl"), "{diff}");
+}
+
+/// Seeded red: keeping the approved policy over a loosening needs the approved rules as written.
+/// With no copy on record (an approval recorded by an older release) a cold start still denies.
+#[test]
+fn a_cold_start_with_no_copy_of_the_approved_rules_denies() {
+    let f = Fixture::new();
+    with_rules(&f, &[NO_CURL, NO_WGET]);
+    let store: Arc<dyn Store> = Arc::new(SqliteStore::open(&f.dir.join("state/rita.db")).unwrap());
+    drop(configured(&f, store.clone()));
+    let copy = kv(&store, "policy.snapshot");
+    store.kv_delete("core", "policy.snapshot").unwrap();
+    with_rules(&f, &[NO_WGET]);
+    let out = configured(&f, store.clone()).handle(bash("ls"));
+    assert_eq!((out.decision.as_str(), out.rule.as_str()), ("deny", "profile-invalid"));
+    assert!(out.reason.contains("rita policy approve"), "{}", out.reason);
+    // With the copy, the same start keeps the approved rules.
+    put(&store, "policy.snapshot", &copy);
+    let kept = configured(&f, store.clone());
+    assert_eq!(
+        (kept.handle(bash("curl x")).rule.as_str(), kept.handle(bash("ls")).decision.as_str()),
+        ("no-curl", "allow")
+    );
+}
+
+/// Seeded red: a cold start puts back every approved fact the files weaken, not only rules: a
+/// switched-off guard, a raised budget and a removed config list entry stay as approved.
+#[test]
+fn a_cold_start_keeps_every_approved_fact() {
+    let f = Fixture::new();
+    f.write("profiles/test/policy/p.json", &format!("{{\"rules\":[{NO_CURL}]}}"));
+    let body = |sw: &str, budget: u32, hosts: &str| {
+        format!(
+            "[policy]\nfiles = [\"policy/p.json\"]\n[plugins]\nenable = [\"w\"]\n[switches]\nw = \"{sw}\"\n\
+             [dials]\nbudget_usd_per_day = {budget}\n[config.w]\nhosts = [{hosts}]\nmode = \"strict\"\n"
+        )
+    };
+    f.profile(&body("enforce", 2, "\"a\", \"b\""));
+    let store: Arc<dyn Store> = Arc::new(SqliteStore::open(&f.dir.join("state/rita.db")).unwrap());
+    let guard = || vec![word_guard("w", "wget")];
+    let start = |f: &Fixture| {
+        f.write("config.toml", "profile = \"test\"\n");
+        Engine::new(Home::at(&f.dir), store.clone(), guard(), Options { profile: None, external: true, via: "daemon" })
+    };
+    let e = start(&f);
+    assert_eq!(e.handle(bash("wget x")).decision, "deny");
+    drop(e);
+    f.profile(&body("off", 9, "\"a\"").replace("mode = \"strict\"\n", "").replace("[\"policy/p.json\"]", "[]"));
+    let cold = start(&f);
+    let report = cold.inspect();
+    assert_eq!(report["kept"], true, "{report}");
+    assert_eq!(cold.handle(bash("wget x")).decision, "deny", "the guard the files switch off still runs");
+    assert_eq!(cold.handle(bash("curl x")).rule, "no-curl", "the rule the files drop still denies");
+    assert_eq!(report["spend"]["budget_usd_per_day"], 2.0, "{report}");
+    assert_eq!(report["profile"]["config"]["w"], json!({"hosts": ["a", "b"], "mode": "strict"}), "{report}");
+    assert_eq!(cold.handle(bash("ls")).decision, "allow");
+}
+
+/// Seeded red: preflight reports what this binary would do with the files on disk against the
+/// approved policy (a loosening, a tightening, nothing, a profile that does not load) and writes
+/// nothing: no audit row, no pending change, no approved policy.
+#[test]
+fn preflight_judges_the_files_and_writes_nothing() {
+    let f = Fixture::new();
+    with_rules(&f, &[NO_CURL]);
+    let store: Arc<dyn Store> = Arc::new(SqliteStore::open(&f.dir.join("state/rita.db")).unwrap());
+    let check = || Engine::preflight_policy(Home::at(&f.dir), store.clone(), vec![]);
+    assert_eq!(check()["verdict"], "first", "nothing approved yet");
+    assert!(kv(&store, "policy.approved").is_null(), "preflight approves nothing");
+    drop(configured(&f, store.clone()));
+    let rows = store.audit_query(&AuditQuery::default()).unwrap().len();
+    let approved = kv(&store, "policy.approved");
+    assert_eq!(check()["verdict"], "same");
+
+    with_rules(&f, &[NO_WGET]);
+    let r = check();
+    assert_eq!((r["verdict"].as_str(), r["applies"].as_bool()), (Some("loosens"), Some(false)), "{r}");
+    assert!(
+        r["diff"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["line"].as_str().unwrap().starts_with("removed: rule no-curl") && d["loosens"] == true),
+        "{r}"
+    );
+    assert!(r["id"].is_string());
+    with_rules(&f, &[NO_CURL, NO_WGET]);
+    assert_eq!(check()["verdict"], "tightens");
+    f.write("profiles/test/policy/p.json", "{ not json");
+    let r = check();
+    assert!(r["verdict"] == "invalid" && r["error"].as_str().unwrap().contains("policy test"), "{r}");
+
+    assert_eq!(store.audit_query(&AuditQuery::default()).unwrap().len(), rows, "no audit row");
+    assert!(kv(&store, "policy.pending").is_null() && kv(&store, "policy.approved") == approved);
 }
 
 /// Tags by working directory, as the binary's asker resolves them from the git remote.

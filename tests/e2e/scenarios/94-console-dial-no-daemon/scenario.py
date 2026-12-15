@@ -1,6 +1,6 @@
 """With no daemon, a dial move from the console is judged by the console's own engine the same way:
-lowering a budget applies; a loosening is held, and because a process with no last good policy
-denies, tool calls are denied until the operator approves it. The approval applies it."""
+lowering a budget applies; a loosening is held, and each process (with nothing in memory) enforces
+the approved value read back from the store until the operator approves it. The approval applies it."""
 import json
 
 from console import Console
@@ -30,9 +30,10 @@ def check(t, approve):
         assert status == 200 and answer["applied"] is False and answer["value"] == "30", (status, text)
         change = pending(t)
         assert change["id"] == answer["policy_change"] and "changed: dial session_idle_minutes: 30 -> 90" in change["diff"]
-        # Fail closed: a process with no last good policy denies while the loosening is undecided.
-        held = t.bash("ls")
-        assert (held["decision"], held["rule"]) == ("deny", "profile-invalid") and change["id"] in held["reason"], held
+        # A process with nothing in memory enforces the approved policy while the loosening is undecided.
+        assert t.bash("ls")["decision"] == "allow"
+        report = t.inspect()
+        assert report["kept"] is True and report["profile"]["dials"]["session_idle_minutes"] == 30, report
 
         if approve:
             assert c.request("POST", f"/api/v1/policy/{change['id']}/approve", "{}", token)[0] == 200

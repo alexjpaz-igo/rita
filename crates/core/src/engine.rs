@@ -66,6 +66,9 @@ pub struct Loaded {
     pub alerts: Vec<String>,
     /// Set when the profile or its policy is invalid. Tool calls are denied until it is fixed.
     pub error: Option<String>,
+    /// True when the files on disk were not applied and the approved policy, read from the store,
+    /// was put back over them (a process that starts while a change waits; see [`Engine::apply`]).
+    pub kept: bool,
     watch: Watch,
 }
 
@@ -112,6 +115,50 @@ impl Loaded {
             }
         }
         f
+    }
+
+    /// The content hash of every file this load read or watches (`-` for one that is missing). A
+    /// load whose sources are byte-identical to the approved one's is the same policy as written.
+    pub fn sources(&self) -> BTreeMap<String, String> {
+        let hash = |p: &PathBuf| match std::fs::read(p) {
+            Ok(bytes) => Some(sha256_hex(&bytes)[..16].to_string()),
+            Err(_) if p.is_dir() => None,
+            Err(_) => Some("-".into()),
+        };
+        self.watch.iter().filter_map(|(p, _)| hash(p).map(|h| (p.display().to_string(), h))).collect()
+    }
+
+    /// What is kept with the approved policy: every rule below the core as written, and the sources.
+    pub fn snapshot(&self) -> Value {
+        let rules: Vec<Value> = (self.policy.rules().iter().filter(|r| r.layer != Layer::Core))
+            .map(|r| json!({"layer": r.layer.as_str(), "source": r.source, "rule": r.raw}))
+            .collect();
+        json!({"rules": rules, "sources": self.sources()})
+    }
+}
+
+/// A load compared with the approved policy, before anything is written.
+pub struct Judgement {
+    pub facts: BTreeMap<String, String>,
+    /// The approved facts as recorded; None when nothing was ever approved.
+    pub approved: Option<BTreeMap<String, String>>,
+    /// The approved facts with re-hashed rules moved to this release's hashes.
+    pub rebased: BTreeMap<String, String>,
+    /// `rule <id>: <old> -> <new>` for each rule that hashes differently in this release while it is
+    /// the same rule as written (a hash an earlier release gave it, or byte-identical sources).
+    pub rehashed: Vec<String>,
+    /// The rebased approved policy against this load, with whether each line loosens.
+    pub diff: Vec<(String, bool)>,
+    pub snapshot: Value,
+    pub stored: Option<Value>,
+    pub pending: Option<Value>,
+    /// The id a change with these facts has.
+    pub id: String,
+}
+
+impl Judgement {
+    pub fn loosens(&self) -> bool {
+        self.diff.iter().any(|d| d.1)
     }
 }
 
@@ -183,6 +230,11 @@ pub struct Engine {
 /// Store keys (namespace `core`): the facts the operator last approved, and the change that waits.
 pub const APPROVED: &str = "policy.approved";
 pub const PENDING: &str = "policy.pending";
+/// The approved policy's rules as written and its sources' hashes ([`Loaded::snapshot`]): what a
+/// process that starts while a change waits enforces, and how a re-hash is told from a change.
+pub const SNAPSHOT: &str = "policy.snapshot";
+/// The last re-hash applied: `{"ts_ms", "rules": [...]}`.
+pub const REHASHED: &str = "policy.rehashed";
 
 fn mtime(path: &PathBuf) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
@@ -202,7 +254,56 @@ impl Engine {
         if let Err(e) = prices.reprice(&*store, crate::util::day_start(crate::util::now_ms())) {
             alerts.push(format!("unpriced meter rows could not be repriced: {e}"));
         }
-        let engine = Engine {
+        let engine = Engine::build(home, store, builtins, opts, prices);
+        let mut loaded = engine.load();
+        loaded.alerts.extend(alerts);
+        engine.apply(loaded, true);
+        engine
+    }
+
+    /// The policy this binary would enforce for the active profile, judged against the approved
+    /// policy in `store`: what `rita policy preflight` reports. Writes nothing to the store and
+    /// starts no plugin process (plugins are found, never run), so a release not yet installed can
+    /// be asked before it replaces the one in force.
+    pub fn preflight_policy(home: Home, store: Arc<dyn Store>, builtins: Vec<Builtin>) -> Value {
+        let opts = Options { profile: None, external: false, via: "preflight" };
+        let engine = Engine::build(home, store, builtins, opts, Prices::load(None).expect("bundled prices"));
+        let fresh = engine.load();
+        let j = match engine.judge(&fresh) {
+            Ok(j) => j,
+            Err(e) => return json!({"verdict": "invalid", "error": e}),
+        };
+        let pending_id = j.pending.as_ref().filter(|p| p["status"] == "pending").map(|p| p["id"].clone());
+        let verdict = if fresh.error.is_some() {
+            "invalid"
+        } else if j.approved.is_none() {
+            "first"
+        } else if j.loosens() && pending_id.as_ref().is_some_and(|p| *p == j.id.as_str()) {
+            "already-pending"
+        } else if j.loosens() {
+            "loosens"
+        } else if !j.diff.is_empty() {
+            "tightens"
+        } else if !j.rehashed.is_empty() {
+            "rehash"
+        } else {
+            "same"
+        };
+        json!({
+            "verdict": verdict,
+            "applies": !matches!(verdict, "invalid" | "loosens"),
+            "profile": engine.profile_name(),
+            "error": fresh.error,
+            "diff": j.diff.iter().map(|(line, loosens)| json!({"line": line, "loosens": loosens})).collect::<Vec<_>>(),
+            "rehashed": j.rehashed,
+            "id": j.loosens().then_some(j.id),
+            "pending": pending_id,
+            "sources": fresh.sources().len(),
+        })
+    }
+
+    fn build(home: Home, store: Arc<dyn Store>, builtins: Vec<Builtin>, opts: Options, prices: Prices) -> Engine {
+        Engine {
             secrets: Secrets::standard(&home.config),
             prices,
             loaded: RwLock::new(Arc::new(Loaded {
@@ -213,6 +314,7 @@ impl Engine {
                 off: Vec::new(),
                 alerts: Vec::new(),
                 error: None,
+                kept: false,
                 watch: Vec::new(),
             })),
             held: Mutex::new(None),
@@ -225,11 +327,7 @@ impl Engine {
             store,
             builtins,
             opts,
-        };
-        let mut loaded = engine.load();
-        loaded.alerts.extend(alerts);
-        engine.apply(loaded, true);
-        engine
+        }
     }
 
     pub fn loaded(&self) -> Arc<Loaded> {
@@ -254,6 +352,7 @@ impl Engine {
             off: Vec::new(),
             alerts: Vec::new(),
             error: None,
+            kept: false,
             watch: vec![(self.home.config.join("config.toml"), None)],
         };
         let control = self.home.state.join("control-plane/policy.json");
@@ -326,17 +425,7 @@ impl Engine {
                 l.off.push(name.clone());
                 continue;
             }
-            let mut entry = self.find_plugin(name, l);
-            let found = entry.is_missing().is_none();
-            if entry.is_external() && !self.opts.external {
-                entry = entry.unavailable("the daemon is down; this plugin runs only in the daemon".into());
-            }
-            if let Some(why) = entry.is_missing() {
-                l.alerts.push(format!("plugin {name:?} is not loaded: {why}"));
-            }
-            entry.switch = switch;
-            entry.required = required || entry.manifest.required;
-            entry.config = profile.config.get(name).map(toml_to_json).unwrap_or_else(|| json!({}));
+            let (entry, found) = self.plugin_entry(name, switch, required, profile, l);
             // A plugin's policy files hold with or without its process (daemon and fallback agree).
             if let (Some(dir), true) = (&entry.dir, found) {
                 for f in &entry.manifest.policy_files {
@@ -350,6 +439,22 @@ impl Engine {
             l.plugins.push(entry);
         }
         Ok(())
+    }
+
+    /// An enabled plugin's entry, found but not started; and whether it was found.
+    fn plugin_entry(&self, name: &str, switch: Switch, required: bool, p: &Profile, l: &mut Loaded) -> (Entry, bool) {
+        let mut entry = self.find_plugin(name, l);
+        let found = entry.is_missing().is_none();
+        if entry.is_external() && !self.opts.external {
+            entry = entry.unavailable("the daemon is down; this plugin runs only in the daemon".into());
+        }
+        if let Some(why) = entry.is_missing() {
+            l.alerts.push(format!("plugin {name:?} is not loaded: {why}"));
+        }
+        entry.switch = switch;
+        entry.required = required || entry.manifest.required;
+        entry.config = p.config.get(name).map(toml_to_json).unwrap_or_else(|| json!({}));
+        (entry, found)
     }
 
     fn find_plugin(&self, name: &str, l: &mut Loaded) -> Entry {
@@ -408,17 +513,126 @@ impl Engine {
     }
 
     /// Validate, then swap. A load that is invalid, or that loosens what the operator approved,
-    /// is not applied: the last good policy stays in force. A process with no last good policy
-    /// (a cold start) denies instead.
+    /// is not applied: the last good policy stays in force. A process with none in memory (a cold
+    /// start, the fallback path) puts the approved policy from the store back over the files and
+    /// enforces that; only when that cannot be done (nothing approved on record, or a fact it cannot
+    /// put back) does it deny everything.
     fn apply(&self, mut fresh: Loaded, cold: bool) {
         let why = fresh.error.clone().or_else(|| self.vet(&fresh));
         let keep = why.is_some() && !cold && self.loaded().error.is_none();
         let held = why.clone().map(|w| (fresh.watch.clone(), w, self.kv(PENDING).unwrap_or(None)));
         *self.held.lock().unwrap_or_else(|p| p.into_inner()) = held;
-        if !keep {
-            fresh.error = why;
-            *self.loaded.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(fresh);
+        if keep {
+            return;
         }
+        if let Some(why) = why {
+            match self.restore(&mut fresh) {
+                Ok(()) => {
+                    fresh.kept = true;
+                    fresh.alerts.push(format!(
+                        "{why} Until then the policy the operator approved is enforced, read from the store."
+                    ));
+                }
+                Err(_) => fresh.error = Some(why),
+            }
+        }
+        *self.loaded.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(fresh);
+    }
+
+    fn read<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>, String> {
+        self.kv(key)?.map(|t| serde_json::from_str(&t)).transpose().map_err(|e| format!("{key}: {e}"))
+    }
+
+    /// Put the approved policy back over a load that was not applied: every approved fact this load
+    /// drops or weakens is restored from the store (rules as written in [`SNAPSHOT`], the rest from
+    /// the facts), and the result must hold every approved fact, or nothing is changed and the caller
+    /// denies. What the load adds stays: an addition only tightens.
+    fn restore(&self, l: &mut Loaded) -> Result<(), String> {
+        if self.opts.profile.is_some() {
+            return Err("an explicit profile has no approved policy".into());
+        }
+        let approved: BTreeMap<String, String> = self.read(APPROVED)?.ok_or("no approved policy on record")?;
+        let snapshot: Value = self.read(SNAPSHOT)?.ok_or("no copy of the approved rules")?;
+        let facts = l.facts();
+        let one =
+            |k: &String, v: Option<&String>| v.map(|v| BTreeMap::from([(k.clone(), v.clone())])).unwrap_or_default();
+        for (k, a) in &approved {
+            if policy::diff(&one(k, Some(a)), &one(k, facts.get(k))).iter().any(|d| d.1) {
+                self.restore_fact(l, k, a, &approved, &snapshot).map_err(|e| format!("{k}: {e}"))?;
+            }
+        }
+        if let Some(p) = &l.profile {
+            for e in &mut l.plugins {
+                e.config = p.config.get(&e.manifest.name).map(toml_to_json).unwrap_or_else(|| json!({}));
+            }
+        }
+        let left: Vec<String> = policy::diff(&approved, &l.facts()).into_iter().filter(|d| d.1).map(|d| d.0).collect();
+        if !left.is_empty() {
+            return Err(format!("the approved policy cannot be put back: {}", left.join("; ")));
+        }
+        l.error = None;
+        Ok(())
+    }
+
+    fn restore_fact(
+        &self,
+        l: &mut Loaded,
+        key: &str,
+        value: &str,
+        approved: &BTreeMap<String, String>,
+        snapshot: &Value,
+    ) -> Result<(), String> {
+        let toml = |v: &str| serde_json::from_str::<toml::Value>(v).map_err(|e| e.to_string());
+        if let Some(id) = key.strip_prefix("rule ") {
+            let kept = snapshot["rules"].as_array().into_iter().flatten().find(|r| r["rule"]["id"] == id);
+            let kept = kept.ok_or("not in the copy of the approved rules")?;
+            let layer = kept["layer"].as_str().and_then(Layer::parse).ok_or("no layer")?;
+            let rules = policy::parse(
+                &json!({"rules": [kept["rule"]]}).to_string(),
+                layer,
+                kept["source"].as_str().unwrap_or(""),
+            )?;
+            l.policy.remove(id);
+            return l.policy.add(rules);
+        }
+        if let Some(name) = key.strip_prefix("plugin ").and_then(|k| k.rsplit_once(' ')).map(|(n, _)| n.to_string()) {
+            let switch =
+                approved.get(&format!("plugin {name} switch")).and_then(|s| Switch::parse(s)).ok_or("no switch")?;
+            let required = approved.contains_key(&format!("plugin {name} required"));
+            if let Some(e) = l.plugins.iter_mut().find(|e| e.manifest.name == name) {
+                e.switch = e.switch.max(switch);
+                e.required |= required;
+                return Ok(());
+            }
+            let profile = l.profile.clone().ok_or("no profile")?;
+            l.off.retain(|n| *n != name);
+            let (entry, _) = self.plugin_entry(&name, switch, required, &profile, l);
+            entry.prestart(&self.home);
+            l.plugins.push(entry);
+            return Ok(());
+        }
+        let p = l.profile.as_mut().ok_or("no profile")?;
+        if key == "enforcement" {
+            p.switches.insert("enforcement".into(), Switch::Enforce);
+        } else if let Some(k) = key.strip_prefix("switch ") {
+            p.switches.insert(k.into(), Switch::parse(value).ok_or("not a switch")?);
+        } else if let Some(k) = key.strip_prefix("dial ") {
+            p.dials.insert(k.into(), toml(value)?);
+        } else if let Some(n) = key.strip_prefix("forbid_env ") {
+            p.forbid_env.push(n.into());
+        } else if key == "approvals" {
+            (p.approvals, p.targets) = serde_json::from_str(value).map_err(|e| e.to_string())?;
+        } else if let Some((at, item)) = key.strip_prefix("config ").and_then(|k| k.split_once(" lists ")) {
+            let (plugin, k) = at.split_once('.').ok_or("no key")?;
+            let list = p.config.entry(plugin.into()).or_default().entry(k).or_insert(toml::Value::Array(Vec::new()));
+            list.as_array_mut().ok_or("not a list")?.push(toml(item)?);
+        } else if let Some(at) = key.strip_prefix("config ") {
+            let (plugin, k) = at.split_once('.').ok_or("no key")?;
+            p.config.entry(plugin.into()).or_default().insert(k.into(), toml(value)?);
+        } else {
+            return Err("this release cannot put it back".into());
+        }
+        Ok(())
     }
 
     fn kv(&self, key: &str) -> Result<Option<String>, String> {
@@ -436,41 +650,85 @@ impl Engine {
         let _ = self.store.audit_append(&NewAudit { detail: detail.to_string(), ..row });
     }
 
+    /// Compare a load with the policy the operator last approved. Writes nothing.
+    ///
+    /// A rule that hashes differently in this release but is the same rule as written is not a
+    /// change: either its old hash is one an earlier release gave it ([`policy::Rule::legacy`]), or
+    /// every source file is byte-identical to the approved policy's and only the hash moved.
+    pub fn judge(&self, fresh: &Loaded) -> Result<Judgement, String> {
+        let facts = fresh.facts();
+        let snapshot = fresh.snapshot();
+        let approved: Option<BTreeMap<String, String>> = self
+            .read(APPROVED)
+            .map_err(|e| format!("the approved policy cannot be read ({e}). Fix: repair the store."))?;
+        let stored: Option<Value> = self.read(SNAPSHOT).unwrap_or(None);
+        let pending: Option<Value> = self.read(PENDING).unwrap_or(None);
+        let same_sources = stored.as_ref().is_some_and(|s| s["sources"] == snapshot["sources"]);
+        let mut rebased = approved.clone().unwrap_or_default();
+        let mut rehashed = Vec::new();
+        for r in fresh.policy.rules().iter().filter(|r| r.layer != Layer::Core) {
+            let key = format!("rule {}", r.id);
+            let prefix = format!("{} {} ", r.layer.as_str(), r.source);
+            let now = format!("{prefix}{}", r.hash);
+            let Some(old) = rebased.get(&key).filter(|old| **old != now) else { continue };
+            let earlier = r.legacy.iter().any(|h| *old == format!("{prefix}{h}"));
+            if earlier || (same_sources && old.starts_with(&prefix)) {
+                rehashed.push(format!("rule {}: {old} -> {now}", r.id));
+                rebased.insert(key, now);
+            }
+        }
+        let diff = if approved.is_some() { policy::diff(&rebased, &facts) } else { Vec::new() };
+        let id = sha256_hex(json!(facts).to_string().as_bytes())[..12].to_string();
+        Ok(Judgement { facts, approved, rebased, rehashed, diff, snapshot, stored, pending, id })
+    }
+
     /// Compare a valid load with the policy the operator last approved. Tightening is recorded and
-    /// passes. Loosening opens the pending change and returns why the load is not applied.
+    /// passes; so is a re-hash (`policy_rehashed`). Loosening opens the pending change and returns
+    /// why the load is not applied.
     fn vet(&self, fresh: &Loaded) -> Option<String> {
         if self.opts.profile.is_some() {
             return None;
         }
-        let facts = fresh.facts();
-        let put = |key: &str, v: &Value| self.store.kv_put("core", key, &v.to_string(), now_ms()).is_ok();
-        let approved = match self
-            .kv(APPROVED)
-            .and_then(|t| t.map(|t| serde_json::from_str(&t)).transpose().map_err(|e| e.to_string()))
-        {
-            Ok(Some(a)) => a,
-            Ok(None) => {
-                put(APPROVED, &json!(facts));
-                return None;
-            }
-            Err(e) => return Some(format!("the approved policy cannot be read ({e}). Fix: repair the store.")),
+        let j = match self.judge(fresh) {
+            Ok(j) => j,
+            Err(e) => return Some(e),
         };
-        let diff = policy::diff(&approved, &facts);
-        let lines: Vec<&String> = diff.iter().map(|d| &d.0).collect();
-        let pending: Option<Value> = self.kv(PENDING).unwrap_or(None).and_then(|t| serde_json::from_str(&t).ok());
-        if !diff.iter().any(|d| d.1) {
-            if !diff.is_empty() && put(APPROVED, &json!(facts)) {
+        let put = |key: &str, v: &Value| self.store.kv_put("core", key, &v.to_string(), now_ms()).is_ok();
+        if j.approved.is_none() {
+            put(APPROVED, &json!(j.facts));
+            put(SNAPSHOT, &j.snapshot);
+            return None;
+        }
+        if !j.rehashed.is_empty() && put(APPROVED, &json!(j.rebased)) {
+            put(REHASHED, &json!({"ts_ms": now_ms(), "rules": j.rehashed}));
+            self.note(
+                "policy_rehashed",
+                format!(
+                    "{} rule(s) hash differently in this release and are unchanged as written: not a policy change",
+                    j.rehashed.len()
+                ),
+                json!({"rules": j.rehashed}),
+            );
+        }
+        let lines: Vec<&String> = j.diff.iter().map(|d| &d.0).collect();
+        if !j.loosens() {
+            if !j.diff.is_empty() && put(APPROVED, &json!(j.facts)) {
                 self.note("policy_applied", "a change that only tightens was applied".into(), json!({"diff": lines}));
             }
-            if pending.is_some() && self.store.kv_delete("core", PENDING).is_ok() {
+            if j.stored.as_ref() != Some(&j.snapshot) {
+                put(SNAPSHOT, &j.snapshot);
+            }
+            if j.pending.is_some() && self.store.kv_delete("core", PENDING).is_ok() {
                 self.note("policy_withdrawn", "the pending change is no longer on disk".into(), json!({}));
             }
             return None;
         }
-        let id = sha256_hex(json!(facts).to_string().as_bytes())[..12].to_string();
-        let same = pending.filter(|p| p["id"] == id.as_str());
+        let id = j.id.clone();
+        let same = j.pending.filter(|p| p["id"] == id.as_str());
         if same.is_none() {
-            put(PENDING, &json!({"id": id, "status": "pending", "opened_ms": now_ms(), "diff": lines, "facts": facts}));
+            let change = json!({"id": id, "status": "pending", "opened_ms": now_ms(), "diff": lines, "facts": j.facts,
+                                "snapshot": j.snapshot});
+            put(PENDING, &change);
             self.note(
                 "policy_pending",
                 format!("change {id} loosens the policy and waits for the operator"),
@@ -1167,6 +1425,8 @@ impl Engine {
             "error": l.error,
             "held": self.held.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|h| h.1.clone()),
             "pending": self.kv(PENDING).unwrap_or(None).and_then(|t| serde_json::from_str::<Value>(&t).ok()),
+            "kept": l.kept,
+            "rehashed": self.read::<Value>(REHASHED).unwrap_or(None),
             "alerts": l.alerts,
             "layers": layers,
             "rules": rules,
@@ -1192,6 +1452,7 @@ impl Engine {
             off: Vec::new(),
             alerts: Vec::new(),
             error: Some("the daemon is shutting down".into()),
+            kept: false,
             watch: Vec::new(),
         };
         *self.loaded.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(core_only);
