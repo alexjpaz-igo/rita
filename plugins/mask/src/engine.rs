@@ -135,7 +135,7 @@ pub fn check(name: &str, text: &str, start: usize, end: usize, value: &str) -> b
             let lower = value.to_lowercase();
             let (local, domain) = lower.split_once('@').unwrap_or((&lower, ""));
             let service = ["noreply", "no-reply", "donotreply", "do-not-reply", "git"].contains(&local)
-                || domain.ends_with("users.noreply.github.com");
+                || domain == "users.noreply.github.com";
             !service
         }
         "not-sha1" => value.chars().count() != 40,
