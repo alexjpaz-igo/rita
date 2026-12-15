@@ -237,20 +237,31 @@ def check_review(provider):
         git(repo, "commit", "-qam", "discount")
         head = git(repo, "rev-parse", "HEAD")
         (repo.parent / "change.diff").write_text(git(repo, "diff", base, head) + "\n")
-        out = repo.parent / "out"
-        p = subprocess.run([sys.executable, "-m", "rita_review", "run", "--diff", str(repo.parent / "change.diff"),
-                            "--checkout", str(repo), "--base", base, "--head", head, "--model", "child",
-                            "--lens", "adversarial-reviewer", "--key", str(KEY), "--out", str(out)],
-                           cwd=ROOT / "plugins/review", env=child_env(dict(os.environ), provider),
-                           capture_output=True, text=True, timeout=900)
-        summary = json.loads(p.stdout.strip().splitlines()[-1]) if p.stdout.strip() else {}
+        env = child_env(dict(os.environ), provider)
+        if os.environ.get("RITA_LIVE_REVIEW_MODEL"):
+            env["ANTHROPIC_MODEL"] = os.environ["RITA_LIVE_REVIEW_MODEL"]
+        # A small model now and then writes a finding the lens cannot parse ("malformed"); one more
+        # try, reported in the result, keeps CI useful without hiding how often it happens.
+        retried = False
+        for attempt in range(2):
+            out = repo.parent / f"out-{attempt}"
+            p = subprocess.run([sys.executable, "-m", "rita_review", "run", "--diff", str(repo.parent / "change.diff"),
+                                "--checkout", str(repo), "--base", base, "--head", head, "--model", "child",
+                                "--lens", "adversarial-reviewer", "--key", str(KEY), "--out", str(out)],
+                               cwd=ROOT / "plugins/review", env=env, capture_output=True, text=True, timeout=900)
+            summary = json.loads(p.stdout.strip().splitlines()[-1]) if p.stdout.strip() else {}
+            if attempt == 0 and "malformed" in str(summary.get("error", "")):
+                retried = True
+                print(f"note  review: first try malformed ({summary['error']}); one retry")
+                continue
+            break
         assert summary.get("exit_meaning") in ("clean", "blocking findings"), \
             f"the review did not complete: {summary or (p.stderr or p.stdout)[-800:]}"
         receipt = json.loads(pathlib.Path(summary["receipt_path"]).read_text())
         assert receipt["body"]["reviewer"]["engine"] == "child", receipt["body"]["reviewer"]
         # The receipt carries hashes; the findings' text is in the run summary.
         flagged = "eval" in (out / "summary.json").read_text().lower()
-        return f"verdict {summary['verdict']!r}, receipt signed by engine child, eval named in the findings: {flagged}"
+        return f"verdict {summary['verdict']!r}, receipt signed by engine child, eval named in the findings: {flagged}{'; after one retry (malformed first try)' if retried else ''}"
 
 
 PI_CHECKS = ("guard", "warn", "self-approve")

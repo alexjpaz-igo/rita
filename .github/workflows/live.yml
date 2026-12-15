@@ -58,6 +58,7 @@ jobs:
       DEEPSEEK_API_KEY: ${{ matrix.provider == 'deepseek' && secrets.DEEPSEEK_API_KEY || '' }}
       ANTHROPIC_API_KEY: ${{ matrix.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
       RITA_LIVE_MODEL: ${{ matrix.agent == 'pi' && vars.RITA_LIVE_PI_MODEL || vars.RITA_LIVE_ANTHROPIC_MODEL }}
+      RITA_LIVE_REVIEW_MODEL: ${{ matrix.agent == 'claude-code' && vars.RITA_LIVE_REVIEW_MODEL || '' }}
       RITA_LIVE_BUDGET_USD: ${{ vars.RITA_LIVE_BUDGET_USD || '0.10' }}
       DAILY_RUNS: ${{ vars.RITA_LIVE_DAILY_RUNS || '40' }}
       PI_VERSION: "1.5.0"
