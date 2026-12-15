@@ -90,7 +90,7 @@ fn check_cmd(home: &rita_core::util::Home, m: &ArgMatches) -> i32 {
     let world = World::load(home, &targets, offline);
     let results = check(&targets, &world);
     let bad = results.iter().filter(|r| r.failed()).count();
-    let warn = results.iter().filter(|r| r.status == "warn" || r.status == "unverified").count();
+    let warn = results.iter().filter(|r| r.status == "warn" || (r.status == "unverified" && r.note != "offline")).count();
     if m.get_flag("json") {
         for r in &results {
             println!("{}", r.to_json());
@@ -98,7 +98,8 @@ fn check_cmd(home: &rita_core::util::Home, m: &ArgMatches) -> i32 {
     } else {
         let rows: Vec<Vec<String>> = results
             .iter()
-            .filter(|r| m.get_flag("all") || r.status != "ok")
+            // Offline, a link that needs the network is expected to be unchecked: not worth a row.
+            .filter(|r| m.get_flag("all") || (r.status != "ok" && !(r.status == "unverified" && r.note == "offline")))
             .map(|r| vec![r.status.to_string(), r.kind.clone(), r.value.clone(), format!("{}:{}", r.at, r.line), r.note.clone()])
             .collect();
         if !rows.is_empty() {
@@ -387,6 +388,8 @@ pub struct World {
     pub missed: BTreeMap<String, i64>,
     /// MCP servers Claude Code is configured with: (tool prefix `mcp__<server>__*`, where). Empty offline.
     pub servers: Vec<(String, Server)>,
+    /// (name or `prefix*`, what replaced it, plugin) from `[retired]`: names of tools that are gone.
+    pub retired: Vec<(String, String, String)>,
     /// plugin -> how to set up what its refs.toml declares (`[provides] setup`).
     pub setup: BTreeMap<String, String>,
     /// `owner/repo@ref` -> the paths in that tree, or why it could not be listed.
@@ -422,6 +425,7 @@ impl World {
             seen: BTreeMap::new(),
             missed: BTreeMap::new(),
             servers: Vec::new(),
+            retired: Vec::new(),
             setup: BTreeMap::new(),
             github: Default::default(),
             offline,
@@ -455,6 +459,11 @@ impl World {
         }
         if let Some(how) = doc.get("provides").and_then(|p| p.get("setup")).and_then(|t| t.as_str()) {
             self.setup.insert(name.to_string(), how.to_string());
+        }
+        if let Some(r) = doc.get("retired").and_then(|r| r.as_table()) {
+            for (pattern, instead) in r {
+                self.retired.push((pattern.clone(), instead.as_str().unwrap_or_default().to_string(), name.to_string()));
+            }
         }
         if let Some(r) = doc.get("resolve").and_then(|r| r.as_table()) {
             for (kind, argv) in r {
@@ -568,9 +577,13 @@ fn missed_tools(home: &rita_core::util::Home) -> BTreeMap<String, i64> {
 /// Resolve every reference of every target.
 pub fn check(targets: &[(String, PathBuf)], world: &World) -> Vec<Ref> {
     let mut refs: Vec<Ref> = targets.iter().flat_map(|(n, d)| collect(n, d)).collect();
+    if !world.retired.is_empty() {
+        refs.extend(retired_uses(targets, world));
+    }
     let mut by_kind: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for r in refs.iter_mut() {
         match r.kind.as_str() {
+            "tool" if !r.status.is_empty() => {}
             "tool" => tool_status(r, world),
             "link" => link_status(r, world),
             k => {
@@ -604,6 +617,38 @@ pub fn check(targets: &[(String, PathBuf)], world: &World) -> Vec<Ref> {
         }
     }
     refs
+}
+
+/// Code spans that start with a retired tool name (`aws_search_logs(...)`): the names of a server
+/// that is gone, which carry no `mcp__` prefix to find them by.
+fn retired_uses(targets: &[(String, PathBuf)], w: &World) -> Vec<Ref> {
+    let mut out = Vec::new();
+    for (plugin, dir) in targets {
+        for path in files(dir) {
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let rel = path.strip_prefix(dir).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            for (i, line) in text.lines().enumerate() {
+                if line.contains("refs: ignore") {
+                    continue;
+                }
+                for span in line.split('`').skip(1).step_by(2) {
+                    let name: String = span.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                    if let Some((_, instead, by)) = w.retired.iter().find(|(p, _, _)| !name.is_empty() && overlaps(p, &name)) {
+                        out.push(Ref {
+                            kind: "tool".into(),
+                            value: name,
+                            at: format!("{plugin}/{rel}"),
+                            line: i + 1,
+                            file: path.clone(),
+                            status: "missing",
+                            note: format!("retired (per {by}): {instead}"),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn tool_status(r: &mut Ref, w: &World) {
@@ -823,6 +868,7 @@ mod tests {
             seen: BTreeMap::new(),
             missed: BTreeMap::new(),
             servers: Vec::new(),
+            retired: Vec::new(),
             setup: BTreeMap::new(),
             github: Default::default(),
             offline: true,
@@ -982,6 +1028,25 @@ mod tests {
         w.add_provider("igo-mcp-sentry", &t.0);
         assert_eq!(w.provider_of("mcp__sentry__find_alert_rules"), Some("igo-mcp-sentry"));
         assert_eq!(w.resolvers["sentry_project"].1, vec!["python3", "bin/refs.py"]);
+    }
+
+    #[test]
+    fn retired_names_in_code_spans_fail_with_their_replacement() {
+        let t = tmp("retired");
+        let p = t.0.join("obs");
+        fs::create_dir_all(p.join("skills/x")).unwrap();
+        fs::write(
+            p.join("skills/x/SKILL.md"),
+            "Call `aws_search_logs(log_group=...)` then `sentry_list_issues`.\nTerraform `aws_db_instance` is fine. `aws_search_logs` refs: ignore\n",
+        )
+        .unwrap();
+        let mut w = world(&[]);
+        w.retired.push(("aws_search_logs".into(), "bin/aws-shell.sh -- aws logs filter-log-events".into(), "igo-obs".into()));
+        w.retired.push(("sentry_*".into(), "mcp__sentry__*".into(), "igo-obs".into()));
+        let got = check(&[("obs".into(), p)], &w);
+        let names: Vec<(&str, &str, usize)> = got.iter().map(|r| (r.value.as_str(), r.status, r.line)).collect();
+        assert_eq!(names, vec![("aws_search_logs", "missing", 1), ("sentry_list_issues", "missing", 1)], "{got:?}");
+        assert!(got[0].note.contains("filter-log-events"));
     }
 
     #[test]

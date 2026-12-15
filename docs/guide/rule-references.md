@@ -39,6 +39,17 @@ setup = "claude mcp add --transport http sentry https://mcp.sentry.dev/mcp, then
 sentry_project = ["python3", "bin/refs.py"]   # stdin {"kind","values"}; stdout {"ok": [...], "missing": [...]}
 ```
 
+A plugin that replaced a server lists the old server's tool names under `[retired]`, with what
+replaced them. Those names carry no `mcp__` prefix, so this is how they are found: any code span
+that starts with one (`` `aws_search_logs(...)` ``) is `missing`, and the note is the replacement.
+The list is the retired server's frozen vocabulary; it never needs tending.
+
+```toml
+[retired]
+"sentry_*" = "the hosted Sentry server: mcp__sentry__search_issues, get_issue_details"
+aws_search_logs = "bin/aws-shell.sh <account> -- aws logs filter-log-events ..."
+```
+
 `[provides] tools` is the plugin's contract: what it expects agents to have. Offline (CI) the
 contract is enough. Online, the contract has to be met: a declared server that Claude Code does
 not have configured is `missing`, and the note prints the plugin's `setup` line. The claude-code
