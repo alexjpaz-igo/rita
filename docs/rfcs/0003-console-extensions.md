@@ -29,7 +29,7 @@ links, notices), and the console renders it with its own templates, escaping and
   `{"operator": {"login": ...}}` alongside the args. The invoke is audited like any other. An action
   not marked `operator` cannot be posted from a page. A plugin action never approves a grant or a
   policy change: those stay core routes.
-- **A module with a rich UI runs its own app** (as rita-coda does) and appears in the console as a
+- **A module with a rich UI runs its own app** (an issue tracker, say) and appears in the console as a
   link (`[console] links`). Never in an iframe, never proxied.
 - **One server, one sign-in.** No module opens its own port for the operator, so the bind, peer,
   Host, Origin, tailnet allowlist and operator checks are written once.
@@ -47,7 +47,7 @@ kinds = ["app"]
 
 [console]
 nav = [{ path = "sessions", label = "Sessions", order = 60 }]   # served at /x/<plugin>/sessions
-links = [{ url = "https://coda.havensandbox.com", label = "coda" }]
+links = [{ url = "https://tracker.example", label = "Tracker" }]
 
 [actions.page]                 # returns a view for {"path": "sessions", "query": {...}}
 deadline_ms = 3000
@@ -62,7 +62,7 @@ deadline_ms = 10000
 ```json
 {"v": 1, "title": "Sessions", "refresh_s": 15,
  "blocks": [
-   {"type": "notice", "level": "info", "text": "3 sessions on igo-prime"},
+   {"type": "notice", "level": "info", "text": "3 sessions on this machine"},
    {"type": "table", "columns": ["Name", "State", "Repo"],
     "rows": [{"cells": ["scratch", "running", "rita"],
               "actions": [{"label": "Restart", "action": "restart", "args": {"id": "1a2b"}}]}]},
@@ -87,7 +87,7 @@ bind = "tailnet"                # "loopback" (default), "tailnet" (this node's t
 port = 7482
 allow_users = ["you@example.com"]   # tailnet logins allowed from other nodes (required for tailnet)
 allow_tags = []
-hosts = ["igo-prime.tailnet-name.ts.net"]   # extra Host names, e.g. MagicDNS
+hosts = ["this-node.tailnet-name.ts.net"]   # extra Host names, e.g. MagicDNS
 session_hours = 12              # operator sign-in lifetime, at most 24
 ```
 
@@ -127,7 +127,7 @@ added to the agent-denied commands with the existing write routes.
 ## Sessions: a module
 
 Restarting and respawning Claude sessions is Claude Code's business, not the core's: an `app` plugin
-`claude-sessions` (HavenSandbox/rita-igo) lists `claude agents --json` and offers Restart (respawn,
+`claude-sessions` (in an organisation module, outside core) lists `claude agents --json` and offers Restart (respawn,
 keeping the name and Remote Control), Stop and Start. Its actions are `operator = true`. Because the
 console is not inside a Claude session, it can restart any session, including one the operator is
 talking to.
@@ -138,6 +138,6 @@ talking to.
 2. Core: `app` pages: manifest `[console]`, view schema and renderer, `/x/<plugin>/...`, operator
    actions, audit, nav and links; SDK helpers for views.
 3. Core: the Config page.
-4. Module: `claude-sessions` in rita-igo.
+4. Module: `claude-sessions`, outside core.
 
 Each phase is its own PR and stays inside the binary-size ratchet.
