@@ -11,7 +11,7 @@ release, `sdk/python` in a checkout) on the plugin's `PYTHONPATH`, and `rita tes
 same for the plugin's tests. Install the wheel only for an add-on's own tooling, editor or type checker:
 
 ```sh
-pip install https://github.com/alexjpaz/rita/releases/download/v0.4.0/rita_sdk-0.4.0-py3-none-any.whl
+pip install https://github.com/alexjpaz/rita/releases/download/v0.8.1/rita_sdk-0.8.1-py3-none-any.whl
 # or point at the copy beside the installed rita:
 export PYTHONPATH="$(rita paths sdk-python)"
 ```
