@@ -1,0 +1,27 @@
+[plugin]
+name = "refs"
+version = "0.1.0"
+description = "Names the stale rule when a session looks up a tool that a loaded rule cites and it does not exist"
+kinds = ["learn"]
+protocol = 1
+
+[run]
+tier = "warm"
+command = ["python3", "main.py"]
+transport = "stdio"
+deadline_ms = 250
+
+[capabilities]
+events = ["post_tool"]
+secrets = []
+network = []
+writes = ["state:refs"]          # misses.jsonl under its own state directory; nothing else
+store = false
+meter = false
+
+[cost]
+context_tokens = 0               # adds context only on a miss of a cited tool (about 80 tokens)
+model_calls = "none"
+
+[actions.misses]
+description = "The tool lookups sessions made that found nothing, newest last"

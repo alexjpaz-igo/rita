@@ -1,0 +1,14 @@
+# Tool names Claude Code itself offers, for `rita refs check`. Read only by that command, never by
+# the plugin loader. Builds differ (some fold Glob and Grep into Bash, Task is the old name of
+# Agent); a name listed here is one a current or recent Claude Code accepts in `allowed-tools`.
+# MCP tools are not listed: `rita refs` reads Claude Code's own MCP config for those.
+[provides]
+tools = [
+  "Agent", "AskUserQuestion", "Bash", "BashOutput", "CronCreate", "CronDelete", "CronList", "Edit",
+  "EnterPlanMode", "EnterWorktree", "ExitPlanMode", "ExitWorktree", "Glob", "Grep", "KillShell",
+  "LS", "LSP", "ListAgents", "ListMcpResourcesTool", "Monitor", "MultiEdit", "NotebookEdit",
+  "NotebookRead", "PushNotification", "Read", "ReadMcpResourceTool", "ReadNotifications",
+  "RemoteTrigger", "ScheduleWakeup", "SendMessage", "SendUserFile", "Skill", "SlashCommand", "Task",
+  "TaskCreate", "TaskGet", "TaskList", "TaskOutput", "TaskStop", "TaskUpdate", "TodoWrite",
+  "ToolSearch", "WebFetch", "WebSearch", "Workflow", "Write",
+]

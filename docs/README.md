@@ -20,6 +20,7 @@ rita is early. Phases 0 and 1 are built; pages say "planned" or "in progress" wh
 | [Review and gate](guide/review-and-gate.md) | The dev loop, signed review receipts and the merge gate |
 | [Usage, budgets and dials](guide/usage-and-dials.md) | The ledger, budgets, `rita inspect`, switches and dials |
 | [Learning and sharing](guide/learning-and-sharing.md) | Proposals from past sessions, the eval gate, `rita share` |
+| [Rule references](guide/rule-references.md) | `rita refs`: the tools, links and names in rules, checked against their sources |
 | [Diagrams](guide/diagrams.md) | All seventeen diagrams with a caption each |
 | [Naming](guide/naming.md) | rita, the acronyms, plain names and name themes |
 | [Glossary](guide/glossary.md) | Every term used in these pages, one line each |
