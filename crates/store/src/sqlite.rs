@@ -22,6 +22,15 @@ impl SqliteStore {
         Self::init(Connection::open(path).map_err(e)?)
     }
 
+    /// Open an existing store for reading only: no directory or file is created, no migration
+    /// runs, and every write fails. For a check made by a release that is not installed yet.
+    pub fn open_read_only(path: &Path) -> Result<SqliteStore> {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags).map_err(e)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(e)?;
+        Ok(SqliteStore { conn: Mutex::new(conn) })
+    }
+
     pub fn memory() -> Result<SqliteStore> {
         Self::init(Connection::open_in_memory().map_err(e)?)
     }
@@ -402,6 +411,23 @@ mod tests {
         let all = a.audit_query(&AuditQuery::default()).unwrap();
         assert_eq!(all.len(), 10);
         assert_eq!(verify_chain(&all), Ok(()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Seeded red: a read-only handle reads what the writer wrote and can write nothing.
+    #[test]
+    fn a_read_only_handle_reads_and_never_writes() {
+        let dir = std::env::temp_dir().join(format!("rita-store-ro-{}", std::process::id()));
+        let path = dir.join("rita.db");
+        assert!(SqliteStore::open_read_only(&path).is_err(), "no file: nothing is created");
+        assert!(!dir.exists());
+        let w = SqliteStore::open(&path).unwrap();
+        w.kv_put("core", "k", "v", 1).unwrap();
+        let r = SqliteStore::open_read_only(&path).unwrap();
+        assert_eq!(r.kv_get("core", "k").unwrap().as_deref(), Some("v"));
+        assert!(r.kv_put("core", "k", "w", 2).is_err());
+        assert!(r.audit_append(&NewAudit::default()).is_err());
+        assert_eq!(w.kv_get("core", "k").unwrap().as_deref(), Some("v"));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

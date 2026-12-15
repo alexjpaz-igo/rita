@@ -1,7 +1,8 @@
 """Layers only add denials. A profile cannot allow what the core denies, cannot redefine a core
 rule, and cannot switch off what its parent requires. A profile that tries does not load, and a
 profile that does not load is never applied: a running daemon keeps the last good policy, and a
-process with no last good policy denies everything rather than falling back to something looser."""
+process with none in memory enforces the approved policy kept in the store, or, when it cannot be put
+back (the profile itself does not load), denies everything rather than falling back to something looser."""
 
 # Relies on core rules, which are opt-in until v1.0.0: the harness switches them on.
 CORE = True
@@ -16,11 +17,16 @@ def assert_refused(t, why):
     assert t.bash("rm -rf /")["decision"] == "deny", why
     code, text = t.rita("profile", "show")
     assert code != 0, f"`rita profile show` accepted a profile that {why}: {text}"
-    # With no last good policy in memory (the daemon is gone), everything is denied.
+    # With nothing in memory (the daemon is gone): the approved policy from the store, or a deny of everything.
     if t.ping():
         t.kill_daemon()
     out = t.bash("ls", session=f"s-{why}")
-    assert (out["decision"], out["rule"], out["layer"]) == ("deny", "profile-invalid", "core"), (why, out)
+    if out["decision"] == "deny":
+        assert (out["rule"], out["layer"]) == ("profile-invalid", "core"), (why, out)
+    else:
+        cold = t.inspect()
+        assert cold["kept"] is True and "ask-rm" in [r["id"] for r in cold["rules"]], (why, cold)
+    assert t.bash("rm -rf /")["decision"] == "deny", why
     t.up()
 
 

@@ -23,6 +23,10 @@ pub enum Layer {
 }
 
 impl Layer {
+    pub fn parse(s: &str) -> Option<Layer> {
+        [Layer::Core, Layer::Profile, Layer::Plugin, Layer::ControlPlane].into_iter().find(|l| l.as_str() == s)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Layer::Core => "core",
@@ -80,8 +84,32 @@ pub fn argv_lines(command: &str) -> Vec<String> {
 }
 
 #[derive(Deserialize)]
-struct RawFile {
-    rules: Vec<RawRule>,
+struct RawFile<R> {
+    rules: Vec<R>,
+}
+
+/// The hash of a rule as written: what the operator's approved policy records for it.
+///
+/// Frozen. It is the hash rita 0.6.0 gave a rule, and a field added since is appended only when it
+/// is not at its default, so a rule whose file has not changed hashes the same in every release. A
+/// release that hashed differently would make every unchanged rule look changed, and a changed rule
+/// waits for the operator (it happened once: 0.7.0 appended `tags` even when empty).
+fn rule_hash(r: &RawRule) -> String {
+    let mut text = format!("{}|{:?}|{:?}|{:?}|{:?}|{:?}", r.id, r.event, r.tool, r.field, r.pattern, r.grant);
+    if !r.tags.is_empty() {
+        text.push_str(&format!("|{:?}", r.tags));
+    }
+    crate::util::sha256_hex(text.as_bytes())[..16].to_string()
+}
+
+/// Hashes earlier releases gave the same rule, so a policy they approved is recognised as this one.
+/// 0.7.0 and 0.8.0 appended `|[]` to a rule with no `tags`.
+fn legacy_hashes(r: &RawRule) -> Vec<String> {
+    if !r.tags.is_empty() {
+        return Vec::new();
+    }
+    let text = format!("{}|{:?}|{:?}|{:?}|{:?}|{:?}|[]", r.id, r.event, r.tool, r.field, r.pattern, r.grant);
+    vec![crate::util::sha256_hex(text.as_bytes())[..16].to_string()]
 }
 
 /// One compiled rule.
@@ -104,6 +132,10 @@ pub struct Rule {
     pub tags: Vec<String>,
     /// Hash of the rule as written, for `inspect` and drift reports.
     pub hash: String,
+    /// The hashes earlier releases gave this same rule (see [`rule_hash`]).
+    pub legacy: Vec<String>,
+    /// The rule as written, so the approved policy can be kept when its files change.
+    pub raw: Value,
 }
 
 impl Rule {
@@ -136,9 +168,10 @@ impl Rule {
 
 /// Parse and compile one policy file for a layer. Errors name the rule, the field and the fix.
 pub fn parse(json: &str, layer: Layer, source: &str) -> Result<Vec<Rule>, String> {
-    let file: RawFile = serde_json::from_str(json).map_err(|e| format!("policy {source}: {e}"))?;
+    let file: RawFile<RawRule> = serde_json::from_str(json).map_err(|e| format!("policy {source}: {e}"))?;
+    let raws: RawFile<Value> = serde_json::from_str(json).map_err(|e| format!("policy {source}: {e}"))?;
     let mut out = Vec::with_capacity(file.rules.len());
-    for r in file.rules {
+    for (r, raw) in file.rules.into_iter().zip(raws.rules) {
         let at = format!("policy {source}: rule {:?}", r.id);
         if r.id.is_empty() {
             return Err(format!("policy {source}: a rule has no id. Fix: give every rule a unique `id`."));
@@ -169,10 +202,7 @@ pub fn parse(json: &str, layer: Layer, source: &str) -> Result<Vec<Rule>, String
                 })
                 .transpose()
         };
-        let hash = crate::util::sha256_hex(
-            format!("{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}", r.id, r.event, r.tool, r.field, r.pattern, r.grant, r.tags)
-                .as_bytes(),
-        );
+        let (hash, legacy) = (rule_hash(&r), legacy_hashes(&r));
         out.push(Rule {
             tool: compile("tool", &r.tool)?,
             pattern: compile("pattern", &r.pattern)?,
@@ -186,7 +216,9 @@ pub fn parse(json: &str, layer: Layer, source: &str) -> Result<Vec<Rule>, String
             grant: r.grant,
             switch: r.switch,
             tags: r.tags,
-            hash: hash[..16].to_string(),
+            hash,
+            legacy,
+            raw,
         });
     }
     Ok(out)
@@ -271,6 +303,11 @@ impl Policy {
 
     pub fn rules(&self) -> &[Rule] {
         &self.rules
+    }
+
+    /// Take a rule out by id (to put the approved version of it back).
+    pub fn remove(&mut self, id: &str) {
+        self.rules.retain(|r| r.id != id);
     }
 
     /// Every rule that matches, in layer order. Empty means policy has no objection.
@@ -437,6 +474,28 @@ mod tests {
         let prompt = Request::new(EventKind::Prompt, "s", json!({"prompt": "what are the Launch Codes"}));
         assert_eq!(ids(&p, &prompt), ["no-secret-talk"]);
         assert!(p.evaluate(&Request::new(EventKind::PostTool, "s", json!({}))).is_empty());
+    }
+
+    /// Seeded red: a rule whose file has not changed hashes as rita 0.6.0 hashed it. The expected
+    /// values were computed by 0.6.0 (and 0.7.0/0.8.0 for the legacy one); a hash that moves with a
+    /// new optional field turns every unchanged rule into a change that waits for the operator.
+    #[test]
+    fn an_unchanged_rule_hashes_as_every_release_did() {
+        let one = |json: &str| parse(json, Layer::Profile, "p").unwrap().remove(0);
+        let rule = r#"{"rules":[{"id":"no-mutation","event":"pre_tool","tool":"example__(delete|destroy)",
+            "decision":"deny","reason":"r","fix":"f"}]}"#;
+        let r = one(rule);
+        assert_eq!(r.hash, "c8b2b31b9a716c47", "the hash rita 0.6.0 gave this rule");
+        assert_eq!(r.legacy, ["93e5a9b51c6b38b6"], "the hash rita 0.7.0 and 0.8.0 gave it");
+        // An optional field at its default, written out or not, is the same rule.
+        assert_eq!(one(&rule.replace(r#""fix":"f""#, r#""fix":"f","tags":[]"#)).hash, r.hash);
+        // Reason and fix are words, not policy: editing them is no change.
+        assert_eq!(one(&rule.replace(r#""reason":"r""#, r#""reason":"other""#)).hash, r.hash);
+        // Red: anything that changes what the rule matches changes the hash, tags included.
+        let tagged = one(&rule.replace(r#""fix":"f""#, r#""fix":"f","tags":["t"]"#));
+        assert!(tagged.hash != r.hash && tagged.legacy.is_empty());
+        assert_ne!(one(&rule.replace("destroy", "drop")).hash, r.hash);
+        assert_eq!(r.raw["id"], "no-mutation", "the rule as written is kept");
     }
 
     #[test]

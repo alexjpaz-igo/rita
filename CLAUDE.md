@@ -42,8 +42,10 @@ One plugin: `target/release/rita test <name>`. One e2e scenario: `make e2e E2E=<
 ## Rules every part follows
 
 1. **Deny-only.** Policy layers and plugins add denials. Nothing below the core can allow what a
-   layer above denies. A profile or policy file that does not load is never applied: the
-   daemon keeps the last good policy, a process with none denies; it never falls back to less.
+   layer above denies. A profile or policy file that does not load, or a reload that loosens,
+   is never applied: the daemon keeps the last good policy, a process with none in memory puts
+   the approved policy back from the store, and only when there is none on record (or it cannot
+   be put back) does it deny everything; it never falls back to less.
 2. **Fail closed where it blocks, open where it hints.** A required plugin that crashes or times
    out denies. An optional plugin or a router that fails has no opinion.
 3. **Audit before reply.** One row per event, inputs as hashes, written before the answer leaves.

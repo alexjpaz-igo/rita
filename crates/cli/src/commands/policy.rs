@@ -4,10 +4,15 @@
 //! change that loosens anything is not applied: it waits as one pending change. Listing is open.
 //! Approving and rejecting need a person at a terminal (stdin is a TTY and no agent-session marker
 //! is set) and the operator token. An agent can never approve.
+//!
+//! `rita policy preflight` is read-only and needs no token: it loads the active profile the way this
+//! binary would and compares the result with the policy in force, so a module update (a `git pull`
+//! of a profile on the profile path) or a new release (`rita update` runs it on the staged binary)
+//! can be checked before it is applied.
 
 use crate::{app, sandbox};
 use clap::{Arg, ArgMatches, Command};
-use rita_core::engine::{APPROVED, PENDING};
+use rita_core::engine::{APPROVED, PENDING, SNAPSHOT};
 use rita_core::util::{iso, now_ms, Home};
 use rita_core::{grants, operator};
 use rita_store::{NewAudit, Store};
@@ -27,6 +32,13 @@ pub fn command() -> Command {
                 .arg(Arg::new("json").long("json").action(clap::ArgAction::SetTrue)),
         )
         .subcommand(Command::new("approve").about("Apply the pending change").arg(id()))
+        .subcommand(
+            Command::new("preflight")
+                .about("Read-only: would this rita, with these files, change the policy in force? (exit 3: a loosening would wait; 4: the profile does not load)")
+                .arg(Arg::new("json").long("json").action(clap::ArgAction::SetTrue))
+                .arg(Arg::new("profile-path").long("profile-path").value_name("DIRS").help("Look for profiles here instead of RITA_PROFILE_PATH (`:`-separated)"))
+                .arg(Arg::new("plugin-path").long("plugin-path").value_name("DIRS").help("Look for plugins here instead of RITA_PLUGIN_PATH (`:`-separated)")),
+        )
         .subcommand(Command::new("reject").about("Refuse the pending change; the policy in force stays").arg(id()))
 }
 
@@ -69,6 +81,10 @@ pub fn decide(store: &dyn Store, id: Option<&str>, approve: bool, by: &str) -> R
     let put = |key: &str, v: &Value| store.kv_put("core", key, &v.to_string(), now).map_err(|e| e.to_string());
     if approve {
         put(APPROVED, &change["facts"])?;
+        // The approved rules as written, so a process that starts while a later change waits keeps them.
+        if change["snapshot"].is_object() {
+            put(SNAPSHOT, &change["snapshot"])?;
+        }
         store.kv_delete("core", PENDING).map_err(|e| e.to_string())?;
     } else {
         change["status"] = json!("rejected");
@@ -173,9 +189,90 @@ fn write(id: Option<&String>, approve: bool) -> i32 {
     }
 }
 
+/// Exit codes of `rita policy preflight`, read by `rita update`.
+pub const PREFLIGHT_LOOSENS: i32 = 3;
+pub const PREFLIGHT_INVALID: i32 = 4;
+
+/// The preflight report of this binary for the active profile. Opens the store read-only (an
+/// in-memory one when there is none yet), so nothing is written, migrated or started.
+pub fn preflight_report() -> Value {
+    let home = app::home();
+    let store: Result<std::sync::Arc<dyn Store>, String> = if home.db().is_file() {
+        rita_store::sqlite::SqliteStore::open_read_only(&home.db()).map(|s| std::sync::Arc::new(s) as _).map_err(|e| e.to_string())
+    } else {
+        rita_store::sqlite::SqliteStore::memory().map(|s| std::sync::Arc::new(s) as _).map_err(|e| e.to_string())
+    };
+    let mut report = match store {
+        Ok(store) => rita_core::Engine::preflight_policy(home, store, app::builtins()),
+        Err(e) => json!({"verdict": "invalid", "applies": false, "error": format!("the store cannot be read: {e}")}),
+    };
+    report["version"] = json!(env!("RITA_VERSION"));
+    report
+}
+
+pub fn preflight_code(report: &Value) -> i32 {
+    match report["verdict"].as_str() {
+        Some("loosens") => PREFLIGHT_LOOSENS,
+        Some("invalid") => PREFLIGHT_INVALID,
+        _ => 0,
+    }
+}
+
+/// A preflight report for a person: the verdict, each change, and what to do.
+pub fn preflight_text(r: &Value) -> String {
+    let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let profile = r["profile"].as_str().unwrap_or("(none: core only)");
+    let mut out = format!("policy preflight: rita {} with profile {profile}\n", s(&r["version"]));
+    let verdict = match r["verdict"].as_str().unwrap_or_default() {
+        "same" => "the policy in force is unchanged.".to_string(),
+        "rehash" => "unchanged: only rule hashes move, and the files are the same; applied without approval.".into(),
+        "tightens" => "the change only tightens; it applies at once.".into(),
+        "first" => "no policy is approved on this machine yet; this one becomes the approved policy.".into(),
+        "already-pending" => format!("the same loosening already waits for the operator (change {}); nothing new.", s(&r["pending"])),
+        "loosens" => format!(
+            "change {} would loosen the policy in force. It would not apply: it would wait for `rita policy approve`, and the policy approved now stays in force until then.",
+            s(&r["id"])
+        ),
+        "invalid" => format!("the profile would not load: {}", s(&r["error"])),
+        other => format!("unknown verdict {other:?}"),
+    };
+    out.push_str(&format!("  {verdict}\n"));
+    for d in r["diff"].as_array().into_iter().flatten() {
+        out.push_str(&format!("  {}{}\n", s(&d["line"]), if d["loosens"] == true { "   [loosens]" } else { "" }));
+    }
+    let rehashed = r["rehashed"].as_array().map_or(0, Vec::len);
+    if rehashed > 0 {
+        out.push_str(&format!("  {rehashed} rule(s) re-hashed (same rule as written; not a change).\n"));
+    }
+    if matches!(r["verdict"].as_str(), Some("loosens" | "invalid")) {
+        out.push_str(
+            "  Options: apply it and approve the change from the operator's terminal (`rita policy approve`), \
+             or fix the profile or module so it no longer loosens.\n",
+        );
+    }
+    out
+}
+
+fn preflight(sub: &ArgMatches) -> i32 {
+    // The overrides stand in for the shell's path variables, for this process only.
+    for (arg, var) in [("profile-path", "RITA_PROFILE_PATH"), ("plugin-path", "RITA_PLUGIN_PATH")] {
+        if let Some(dirs) = sub.get_one::<String>(arg) {
+            std::env::set_var(var, dirs);
+        }
+    }
+    let report = preflight_report();
+    if sub.get_flag("json") {
+        println!("{report}");
+    } else {
+        print!("{}", preflight_text(&report));
+    }
+    preflight_code(&report)
+}
+
 pub fn run(m: &ArgMatches) -> i32 {
     let (name, sub) = m.subcommand().expect("required");
     match name {
+        "preflight" => preflight(sub),
         "approve" => write(sub.get_one::<String>("id"), true),
         "reject" => write(sub.get_one::<String>("id"), false),
         _ => {
@@ -202,5 +299,28 @@ pub fn run(m: &ArgMatches) -> i32 {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Seeded red: approving a change keeps its rules as written with it, so a process that starts
+    /// while a later change waits can enforce what was approved; a rejection keeps nothing.
+    #[test]
+    fn an_approval_keeps_the_approved_rules_as_written() {
+        let store = rita_store::sqlite::SqliteStore::memory().unwrap();
+        let change = json!({"id": "c1", "status": "pending", "diff": [], "facts": {"rule a": "profile p 1"},
+                            "snapshot": {"rules": [{"layer": "profile", "source": "p", "rule": {"id": "a"}}], "sources": {}}});
+        let put = |c: &Value| store.kv_put("core", PENDING, &c.to_string(), 0).unwrap();
+        put(&change);
+        decide(&store, None, false, "operator").unwrap();
+        assert_eq!(store.kv_get("core", SNAPSHOT).unwrap(), None, "a rejection keeps nothing");
+        put(&change);
+        decide(&store, Some("c1"), true, "operator").unwrap();
+        let kept: Value = serde_json::from_str(&store.kv_get("core", SNAPSHOT).unwrap().unwrap()).unwrap();
+        assert_eq!(kept, change["snapshot"]);
+        assert_eq!(store.kv_get("core", APPROVED).unwrap().unwrap(), change["facts"].to_string());
     }
 }

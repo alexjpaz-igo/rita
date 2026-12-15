@@ -18,7 +18,7 @@ fail is itself a failure.
 | `06-audit-before-reply` | If the audit row cannot be written the call is denied; the record cannot be edited |
 | `07-plugin-crash` | Required plugin crash or timeout denies; optional is no opinion; missing switch is off with an alert |
 | `08-daemon-down` | The hook client enforces core, profile policy and built-ins in-process and restarts the daemon |
-| `09-deny-only-layering` | A profile cannot allow, redefine or switch off what is above it; an invalid profile denies |
+| `09-deny-only-layering` | A profile cannot allow, redefine or switch off what is above it; an invalid profile is never applied (a cold process enforces the approved policy, or denies when the profile itself does not load) |
 | `10-operator-token` | An agent cannot approve: not by command, not by socket, not by reading the token |
 | `44-console-always-on` | `[console] enabled = true`: the daemon serves the console from `rita up` to `rita down` and `rita status` shows its URL; a `rita console link` link signs in once, used again or expired it is refused; an agent cannot mint one; a refused bind (all interfaces, LAN, tailnet with no tailscale) or `session_hours = 48` keeps the console down, the daemon up, and the reason in `rita status` |
 | `45-service-install` | `rita service install` writes a LaunchAgent or systemd user unit running `rita up --foreground` with `PATH` and `RITA_*` (no secrets, no agent marker), loads it with the overridden loader, `uninstall` removes it; `--dry-run` writes nothing; an agent cannot install it |
@@ -39,11 +39,14 @@ fail is itself a failure.
 | `21-console-grant` | ask, approval in the console with the operator token, allow, audited `granted`, expiry; the agent cannot use the console's write routes (its shell call denied by `no-console-write` under `minimal`; the server refuses without the token in both modes) |
 | `22-console-bind` | `rita console` on anything but loopback or this node's confirmed tailnet address is a startup error; Host and Origin are checked |
 | `23-control-plane-down` | With the console and then the daemon killed, rules still deny, grants still ask, and the console catches up from the store |
-| `24-policy-loosen-pending` | A saved edit that loosens is not applied: it waits with a diff, the removed rule still denies, a restart denies everything, a revert withdraws it |
+| `24-policy-loosen-pending` | A saved edit that loosens is not applied: it waits with a diff, the removed rule still denies (after a restart too, with other calls allowed), a revert withdraws it |
 | `25-policy-approve` | The operator applies a pending change in the console with the token or with `rita policy approve`; a rejected change stays unapplied; all audited |
 | `26-policy-agent-refused` | The agent cannot approve its own edit: not by its shell tool (core `no-self-grant`; `no-console-write` under `minimal`), the command, the console or the daemon's socket |
 | `27-policy-tighten` | An edit that only tightens applies at once, with no approval and no token |
 | `28-policy-broken-file` | A file that does not parse or validate is never applied; the last good policy keeps enforcing and the problem is shown |
+| `46-policy-rehash` | An approved policy recorded with other rule hashes (as an older release recorded it) and byte-identical files: the restarted daemon applies the re-hash, audits `policy_rehashed`, says so in `rita status`, and nothing waits. Seeded red: a file one byte different waits |
+| `47-policy-restart-keeps-approved` | With a loosening waiting, the fallback path and a cold-started daemon enforce the approved policy from the store: the removed rule denies, other calls are allowed, `rita status` says so; approving applies it. Seeded red: no copy of the approved rules on record denies everything |
+| `48-update-preflight` | `rita update` against a fake release (this build, from a file URL) installs when preflight finds the same policy; refuses and leaves the install as it was when the files loosen, printing the diff; an agent cannot pass `--accept-policy-change`; the operator can, and the change still waits |
 | `29-agent-run-finding` | A started on-call runs on its interval under the daemon: a session, audited tool calls, metered spend, a finding from the signals file in `rita agent runs`; a profile rule denies its tool |
 | `30-agent-run-prod-ask` | A restart on a production-tagged target opens one pending grant (agent layer) and is not performed; after `rita grant approve` a later run performs it |
 | `31-agent-run-budget` | A turn that would pass `usd_per_run` ends the run `budget_exhausted`; no tool call after the stop; the spend is counted |
@@ -62,7 +65,7 @@ fail is itself a failure.
 | `91-console-dial-loosen` | A dial move that loosens is audited and waits as the pending policy change; the value in force stays until the operator approves it on the Policy page |
 | `92-console-evals` | The Evals page shows the scout rig's shipped scores and the learn gate's kept and rejected candidates with scores before and after; it is read-only |
 | `93-console-activity-place` | Activity shows each session's device and git checkout name (never the path), for open and ended sessions |
-| `94-console-dial-no-daemon` | With no daemon the console's own engine judges a dial move the same way; an undecided loosening denies until approved |
+| `94-console-dial-no-daemon` | With no daemon the console's own engine judges a dial move the same way; an undecided loosening keeps the approved value in force until approved |
 | `70-channel-grant` | A grant ask reaches a (fake) Slack with a one-time code; only an allow-listed operator's coded reply on the ask records the grant |
 | `80-mask-tokens` | With a `mask-key` secret, the `mask` guard denies a secret by the same token the SDK's `rita_mask` gives under that key; tool output and prompts are named by token; the `mask.text` and `mask.leaks` actions agree with the library, scope included; the core makes the tokens (`mask.tokens`), so the sign-only key is never revealed; no value or key reaches the audit record |
 | `85-loop-review-plugin` | The loop's REVIEW stage runs `review.run` through the daemon, verifies the signed receipt against the operator's keys, the tree and the diff, then ships; a blocking verdict goes back with the finding; a fake-engine receipt is refused without the test-only setting |

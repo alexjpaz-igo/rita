@@ -110,3 +110,26 @@ How it stays clean:
 - A general improvement made on an organisation branch goes to `main` as its own pull request, with the organisation's details removed first.
 
 An organisation keeps its module in a private fork of this repository that takes `main` as its upstream. `rita share` is in progress on a branch; `rita fork sync` is planned.
+
+## Policy changes, restarts and updates
+
+A saved edit that only tightens applies at once. One that loosens (a rule removed or changed, a
+switch lowered, a budget raised, a plugin dropped) is not applied: it waits as one pending change
+until you approve it from your terminal (`rita policy pending`, `rita policy approve <id>`).
+
+- **Until you decide, the approved policy holds**, also after a restart: rita keeps the approved
+  rules as written in its store, so a daemon that starts while a change waits enforces them, not a
+  deny of everything. `rita status` says a change waits and that the approved policy stays in force.
+- **A new release does not count as a change.** A rule whose file has not changed is the same rule
+  in every release. If a release ever hashes it differently, rita applies that on its own when the
+  files are byte-identical to the approved ones, records `policy_rehashed` and says so in `rita status`.
+- **Check before you apply.** `rita policy preflight` reports what this rita would enforce with the
+  files on disk compared with the policy in force, without changing anything (no token needed; exit 3
+  when a loosening would wait, 4 when the profile would not load). Run it after a `git pull` of a
+  module on your profile path, or point it at another checkout first:
+  `rita policy preflight --profile-path ~/src/my-module/profiles`.
+- **`rita update` runs the new release's preflight before it replaces anything.** When the new
+  release would open a loosening or could not load your profile, it prints each line that would
+  change and stops, leaving the installed rita as it was. Then either fix the profile, or install
+  anyway with `rita update --accept-policy-change` from your own terminal and approve the change with
+  `rita policy approve`. The flag only allows the install; it approves nothing.

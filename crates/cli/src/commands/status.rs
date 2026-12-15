@@ -101,6 +101,12 @@ fn snapshot(deny_limit: usize) -> Result<Value, String> {
             json!({"name": profile["name"], "chain": profile["chain"], "switches": profile["switches"]})
         },
         "error": report["error"],
+        "policy": {
+            "pending": report["pending"]["id"],
+            "held": report["held"],
+            "kept": report["kept"],
+            "rehashed": report["rehashed"],
+        },
         "plugins": plugins,
         "off": report["off"],
         "alerts": report["alerts"],
@@ -132,7 +138,8 @@ fn line(s: &Value) -> String {
     let spend = &s["spend"];
     let budget = if spend["budget_usd_per_day"].is_null() { String::new() } else { format!("/{}", usd(&spend["budget_usd_per_day"])) };
     let broken = if s["error"].is_null() { "" } else { " | PROFILE ERROR" };
-    format!("rita: {profile} | {daemon} | {pending} pending | {}{budget}{broken}", usd(&spend["today_usd"]))
+    let change = if s["policy"]["pending"].is_string() { " | policy change waits" } else { "" };
+    format!("rita: {profile} | {daemon} | {pending} pending | {}{budget}{broken}{change}", usd(&spend["today_usd"]))
 }
 
 fn print_text(s: &Value) {
@@ -142,6 +149,19 @@ fn print_text(s: &Value) {
     }
     if let Some(e) = s["error"].as_str() {
         println!("\nthe profile does not load; tool calls are denied until it is fixed:\n  {e}");
+    }
+    let policy = &s["policy"];
+    if let Some(id) = policy["pending"].as_str() {
+        let kept = if s["error"].is_null() { "the approved policy stays in force until then" } else { "tool calls are denied until then" };
+        println!("\npolicy change {id} waits for the operator ({kept}): `rita policy pending` shows it; the operator runs `rita policy approve {id}`.");
+    } else if let Some(why) = policy["held"].as_str() {
+        println!("\nthe files on disk are not applied: {why}");
+    }
+    if let Some(n) = policy["rehashed"]["rules"].as_array().map(Vec::len) {
+        println!(
+            "\npolicy re-hashed {}: {n} rule(s) hash differently in this release and their files are unchanged; applied, not a change.",
+            util::iso(policy["rehashed"]["ts_ms"].as_i64().unwrap_or(0))
+        );
     }
     let plugins: Vec<Vec<String>> = s["plugins"]
         .as_array()

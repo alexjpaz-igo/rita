@@ -1,6 +1,7 @@
 """A saved edit that would loosen the standing policy is not applied. It waits as one pending
 change with a readable diff, in `rita policy pending`, `rita inspect` and the console, and the rule
-it would remove still denies. Reverting the edit withdraws it."""
+it would remove still denies, also after a restart (the approved policy is kept in the store).
+Reverting the edit withdraws it."""
 from console import Console
 from policy_change import CURL, WGET, SCP, decisions, denies, pending, save, start
 
@@ -30,12 +31,14 @@ def check(t, approve):
         assert "removed: rule no-curl" in page and "Sign in with the operator token" in page
         assert f'action="/policy/{change["id"]}/approve"' not in page, "no buttons before signing in"
 
-    # A restart does not let it through: with no last good policy in memory, everything is denied.
+    # A restart does not let it through, and does not stop work either: with nothing in memory the
+    # approved policy is read back from the store and enforced until the operator decides.
     t.kill_daemon()
-    cold = t.bash("ls")
-    assert (cold["decision"], cold["rule"]) == ("deny", "profile-invalid") and change["id"] in cold["reason"], cold
+    assert denies(t, "curl") and t.bash("ls")["decision"] == "allow"
     t.up()
-    assert t.bash("curl example.com/x")["decision"] == "deny"
+    assert denies(t, "curl") and t.bash("ls")["decision"] == "allow"
+    report = t.inspect()
+    assert report["kept"] is True and change["id"] in report["held"] and report["pending"]["id"] == change["id"], report
 
     # Putting the file back withdraws the change.
     save(t, [CURL, WGET])

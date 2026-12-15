@@ -33,5 +33,7 @@ def run(t):
 
 
 def red(t):
-    # Seeded failure: with the daemon gone there is no last good policy, and a broken file denies everything.
+    # Seeded failure: with the daemon gone nothing is in memory. The unreadable file is covered by the
+    # approved policy kept in the store, but a profile that does not validate cannot be put back, so it
+    # denies everything.
     check(t, warm=False)
