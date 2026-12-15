@@ -2,7 +2,7 @@
 # Package a built rita for release: one tarball that runs where it is unpacked.
 #
 #   tools/package.sh <binary> <name> <outdir>
-#   e.g. tools/package.sh target/release/rita rita-0.4.0-x86_64-unknown-linux-gnu dist
+#   e.g. tools/package.sh target/release/rita rita-0.9.0-x86_64-unknown-linux-gnu dist
 #
 # Layout (rita finds its root as <prefix>/share/rita, beside <prefix>/bin/rita):
 #   <name>/bin/rita

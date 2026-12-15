@@ -4,7 +4,7 @@ defmodule RitaSdk.MixProject do
   def project do
     [
       app: :rita_sdk,
-      version: "0.4.0",
+      version: "0.9.0",
       elixir: "~> 1.14",
       elixirc_paths: ["lib", "conformance"],
       start_permanent: false,

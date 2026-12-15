@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "echo-rs"
-version = "0.4.0"
+version = "0.9.0"
 dependencies = [
  "rita-sdk",
  "serde_json",
@@ -348,7 +348,7 @@ dependencies = [
 
 [[package]]
 name = "rita-builtins"
-version = "0.4.0"
+version = "0.9.0"
 dependencies = [
  "regex",
  "rita-sdk",
@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "rita-cli"
-version = "0.4.0"
+version = "0.9.0"
 dependencies = [
  "clap",
  "libc",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "rita-console"
-version = "0.4.0"
+version = "0.9.0"
 dependencies = [
  "serde_json",
  "sha2",
@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "rita-core"
-version = "0.4.0"
+version = "0.9.0"
 dependencies = [
  "ed25519-compact",
  "regex",
@@ -395,7 +395,7 @@ dependencies = [
 
 [[package]]
 name = "rita-forge"
-version = "0.4.0"
+version = "0.9.0"
 dependencies = [
  "rita-sdk",
  "rustls",
@@ -406,7 +406,7 @@ dependencies = [
 
 [[package]]
 name = "rita-gate"
-version = "0.4.0"
+version = "0.9.0"
 dependencies = [
  "ed25519-compact",
  "libc",
@@ -419,7 +419,7 @@ dependencies = [
 
 [[package]]
 name = "rita-loop"
-version = "0.4.0"
+version = "0.9.0"
 dependencies = [
  "rita-gate",
  "rita-sdk",
@@ -430,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "rita-sdk"
-version = "0.4.0"
+version = "0.9.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -438,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "rita-store"
-version = "0.4.0"
+version = "0.9.0"
 dependencies = [
  "rusqlite",
  "serde",
