@@ -107,6 +107,8 @@ fn chrome(st: &State, req: &Request, caller: Option<&Caller>) -> Chrome {
         signed_in: guard::signed_in(st, req),
         flash: req.query("msg").map(str::to_string),
         refresh: None,
+        // Every page links the policy change that waits. A store that does not answer shows none.
+        policy_change: st.data.policy().ok().and_then(|p| p.change).filter(|c| c.status == "pending").map(|c| c.id),
     }
 }
 

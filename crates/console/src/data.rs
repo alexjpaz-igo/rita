@@ -373,6 +373,73 @@ impl Evals {
     }
 }
 
+/// One `[config.<plugin>]` value of the active profile, as the policy in force reads it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ConfigEntry {
+    pub plugin: String,
+    pub key: String,
+    /// The value as text: a string as it is, anything else as JSON. A secret-like key's value is
+    /// never carried: it reads `set` (see `secret_like`).
+    pub value: String,
+    /// `string`, `number`, `bool`, `list` or `table`.
+    pub kind: String,
+    /// The profile in the chain that sets it; empty when the backend cannot tell.
+    pub source: String,
+    /// Set as one scalar in the active profile's own file, so the console may change it.
+    pub editable: bool,
+    /// Why it cannot be changed here, when it cannot.
+    pub why: String,
+}
+
+impl ConfigEntry {
+    /// The value as it may be shown: a secret-like key's never is.
+    pub fn shown(&self) -> &str {
+        if secret_like(&self.key) {
+            "set"
+        } else {
+            &self.value
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "plugin": self.plugin, "key": self.key, "value": self.shown(), "kind": self.kind, "source": self.source,
+            "console_may_change": self.editable && !secret_like(&self.key), "why": self.why,
+        })
+    }
+}
+
+/// The active profile's plugin config: what is in force and what the console may change.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ConfigView {
+    pub profile: String,
+    /// The `extends` chain, parent first; the active profile is last.
+    pub chain: Vec<String>,
+    /// Why no value of this profile can be changed here (a profile that ships with rita), if so.
+    pub read_only: Option<String>,
+    /// Plugins a new key may be added for.
+    pub plugins: Vec<String>,
+    pub entries: Vec<ConfigEntry>,
+    /// What this backend cannot show, if anything.
+    pub missing: Option<String>,
+}
+
+impl ConfigView {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "profile": self.profile, "chain": self.chain, "read_only": self.read_only, "plugins": self.plugins,
+            "config": self.entries.iter().map(ConfigEntry::to_json).collect::<Vec<_>>(), "missing": self.missing,
+        })
+    }
+}
+
+/// A key whose value is never shown or changed from the console: it names a token, a secret, a
+/// password or a key. Secrets are handles, not config values, so this only guards a mistake.
+pub fn secret_like(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    ["token", "secret", "password", "key"].iter().any(|w| k.contains(w))
+}
+
 /// A change to the profile or policy files that would loosen the policy in force. It is not
 /// applied until the operator approves it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -432,6 +499,18 @@ pub trait ConsoleData: Send + Sync {
     /// than `value` means the change waits.
     fn dial_set(&self, name: &str, value: &str, by: &str) -> Result<Dial, String>;
     fn plugins(&self) -> Result<Vec<PluginRow>, String>;
+    /// The active profile's `[config.<plugin>]` values. A backend without them says so.
+    fn config(&self) -> Result<ConfigView, String> {
+        Ok(ConfigView { missing: Some("this backend reads no plugin config".into()), ..ConfigView::default() })
+    }
+    /// Set one scalar config value. The console has checked the operator token and its own limits
+    /// (`routes/config.rs`). The backend audits the request with `by` and puts it through the path
+    /// of every policy edit, like `dial_set`: a new key applies at once; a replaced value waits as
+    /// the pending policy change. Returns the entry as the policy in force reads it, and whether
+    /// the change applied.
+    fn config_set(&self, _plugin: &str, _key: &str, _value: &str, _by: &str) -> Result<(ConfigEntry, bool), String> {
+        Err("this backend cannot change plugin config".into())
+    }
     /// Scenario scores, the improve history and graded runs. A backend with none says so.
     fn evals(&self) -> Result<Evals, String> {
         Ok(Evals { missing: vec!["this backend reads no eval data".into()], ..Evals::default() })
@@ -450,6 +529,9 @@ struct Inner {
     policy: PolicyState,
     /// The dial move that waits in `policy`, applied when the operator approves it.
     held_dial: Option<(String, String)>,
+    config: ConfigView,
+    /// The config change that waits in `policy`: `(plugin, key, value)`.
+    held_config: Option<(String, String, String)>,
     evals: Evals,
     down: bool,
 }
@@ -510,6 +592,10 @@ impl MemoryData {
         self.inner.lock().unwrap().policy = policy;
     }
 
+    pub fn set_config(&self, config: ConfigView) {
+        self.inner.lock().unwrap().config = config;
+    }
+
     pub fn set_evals(&self, evals: Evals) {
         self.inner.lock().unwrap().evals = evals;
     }
@@ -537,6 +623,11 @@ impl ConsoleData for MemoryData {
                         if let Some((name, value)) = i.held_dial.take() {
                             if let Some(d) = i.dials.iter_mut().find(|d| d.name == name) {
                                 d.value = value;
+                            }
+                        }
+                        if let Some((plugin, key, value)) = i.held_config.take() {
+                            if let Some(e) = i.config.entries.iter_mut().find(|e| e.plugin == plugin && e.key == key) {
+                                e.value = value;
                             }
                         }
                     }
@@ -634,6 +725,47 @@ impl ConsoleData for MemoryData {
             i.held_dial = Some((name.to_string(), value.to_string()));
             Ok(dial)
         })?
+    }
+
+    fn config(&self) -> Result<ConfigView, String> {
+        self.with(|i| i.config.clone())
+    }
+
+    /// A new key applies at once; a replaced value waits as the pending policy change, the way
+    /// the core treats a config edit.
+    fn config_set(&self, plugin: &str, key: &str, value: &str, by: &str) -> Result<(ConfigEntry, bool), String> {
+        self.with(|i| {
+            let Some(e) = i.config.entries.iter().find(|e| e.plugin == plugin && e.key == key).cloned() else {
+                let kind = match value {
+                    "true" | "false" => "bool",
+                    v if v.parse::<f64>().is_ok_and(f64::is_finite) => "number",
+                    _ => "string",
+                };
+                let source = i.config.profile.clone();
+                let e = ConfigEntry {
+                    plugin: plugin.into(),
+                    key: key.into(),
+                    value: value.into(),
+                    kind: kind.into(),
+                    source,
+                    editable: true,
+                    why: String::new(),
+                };
+                i.config.entries.push(e.clone());
+                i.events.push(json!({"kind": "config.added", "by": by, "plugin": plugin, "key": key, "to": value}));
+                return (e, true);
+            };
+            let id = format!("config-{plugin}.{key}");
+            i.events.push(json!({"kind": "config.held", "by": by, "plugin": plugin, "key": key, "from": e.value, "to": value, "policy": id}));
+            let line = format!("changed: config {plugin}.{key}: {} -> {value}", e.value);
+            let change = PolicyChange { id: id.clone(), status: "pending".into(), opened_ms: 0, diff: vec![line] };
+            i.policy = PolicyState {
+                held: Some(format!("policy change {id} loosens the policy in force")),
+                change: Some(change),
+            };
+            i.held_config = Some((plugin.into(), key.into(), value.into()));
+            (e, false)
+        })
     }
 
     fn evals(&self) -> Result<Evals, String> {
@@ -796,6 +928,7 @@ pub fn demo(now_ms: i64) -> MemoryData {
         }],
     });
     data.set_dials(default_dials());
+    data.set_config(demo_config());
     let scenario = |id: &str, score: f64, route: &str, failed: &[&str]| EvalScenario {
         id: id.into(),
         passed: score >= 0.9,
@@ -844,4 +977,37 @@ pub fn demo(now_ms: i64) -> MemoryData {
         ..Default::default()
     }]);
     data
+}
+
+/// The plugin config of a demo profile `team` that extends `base`, for the demo and for tests.
+pub fn demo_config() -> ConfigView {
+    let e = |plugin: &str, key: &str, value: &str, kind: &str, source: &str| ConfigEntry {
+        plugin: plugin.into(),
+        key: key.into(),
+        value: value.into(),
+        kind: kind.into(),
+        source: source.into(),
+        editable: source == "team" && !matches!(kind, "list" | "table") && !secret_like(key),
+        why: match (source, kind) {
+            (_, "list" | "table") => "a list or a table: edit it in the profile file".into(),
+            ("team", _) if secret_like(key) => "a secret-like key: never shown or changed here".into(),
+            ("team", _) => String::new(),
+            (parent, _) => format!("set by the parent profile {parent}: a child cannot replace it"),
+        },
+    };
+    ConfigView {
+        profile: "team".into(),
+        chain: vec!["base".into(), "team".into()],
+        read_only: None,
+        plugins: vec!["gitguard".into(), "notify".into()],
+        entries: vec![
+            e("gitguard", "protected_branches", "[\"main\",\"release\"]", "list", "base + team"),
+            e("gitguard", "no_commit_on_protected", "true", "bool", "base"),
+            e("notify", "channel", "ops-alerts", "string", "team"),
+            e("notify", "max_per_hour", "12", "number", "team"),
+            e("notify", "quiet", "false", "bool", "team"),
+            e("notify", "webhook_token", "handle:notify-hook", "string", "team"),
+        ],
+        missing: None,
+    }
 }

@@ -130,6 +130,8 @@ pub struct Chrome {
     pub flash: Option<String>,
     /// Reload the page every this many seconds.
     pub refresh: Option<u32>,
+    /// The id of the policy change that waits for the operator, linked from the header.
+    pub policy_change: Option<String>,
 }
 
 pub fn layout(c: &Chrome, title: &str, body: &str) -> String {
@@ -147,6 +149,11 @@ pub fn layout(c: &Chrome, title: &str, body: &str) -> String {
     } else {
         format!("<span class=\"chip\">read-only</span><a href=\"/login?next={}\">Sign in</a>", percent_encode(c.active))
     };
+    let waits = c
+        .policy_change
+        .as_deref()
+        .map(|id| format!("<a class=\"chip warn\" href=\"/policy\">policy change {} waits</a>", esc(id)))
+        .unwrap_or_default();
     let flash =
         c.flash.as_deref().map(|m| format!("<p class=\"flash\" role=\"status\">{}</p>", esc(m))).unwrap_or_default();
     format!(
@@ -154,7 +161,7 @@ pub fn layout(c: &Chrome, title: &str, body: &str) -> String {
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <meta name=\"color-scheme\" content=\"light dark\">{refresh}<title>{title} · rita</title><style>{STYLE}</style></head>\
          <body><header><strong>rita</strong><nav aria-label=\"Pages\">{nav}</nav>\
-         <div class=\"who\"><span>{who}</span>{session}</div></header><main><h1>{title}</h1>{flash}{body}</main></body></html>",
+         <div class=\"who\">{waits}<span>{who}</span>{session}</div></header><main><h1>{title}</h1>{flash}{body}</main></body></html>",
         title = esc(title),
         who = esc(&c.who),
     )

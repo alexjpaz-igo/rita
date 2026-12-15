@@ -9,7 +9,7 @@
 use crate::app;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use rita_console::data::{
-    ActivityQuery, ActivityRecord, ConsoleData, Dial, EvalRun, EvalScenario, EvalSuite, Evals, Grant, GrantEvent, ImproveStep,
+    secret_like, ActivityQuery, ActivityRecord, ConfigEntry, ConfigView, ConsoleData, Dial, EvalRun, EvalScenario, EvalSuite, Evals, Grant, GrantEvent, ImproveStep,
     PluginRow, PolicyChange, PolicyState, ResourceRow, RuleRow, SpendRow, Usage,
 };
 use rita_core::{operator, receipts::Signer, util, Engine, Home};
@@ -154,17 +154,33 @@ impl StoreData {
         }
     }
 
+    /// Which profiles of `chain` set `[config.<plugin>] <key>` in their own file, parent first.
+    fn config_sources(&self, chain: &[String]) -> BTreeMap<(String, String), Vec<String>> {
+        let mut out: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+        let dirs = self.home.profile_dirs();
+        for name in chain {
+            let Some(file) = dirs.iter().map(|d| d.join(name).join("profile.toml")).find(|f| f.is_file()) else { continue };
+            let Some(t) = std::fs::read_to_string(&file).ok().and_then(|s| s.parse::<toml::Table>().ok()) else { continue };
+            for (plugin, table) in t.get("config").and_then(toml::Value::as_table).into_iter().flatten() {
+                for key in table.as_table().into_iter().flat_map(|t| t.keys()) {
+                    out.entry((plugin.clone(), key.clone())).or_default().push(name.clone());
+                }
+            }
+        }
+        out
+    }
+
     /// The active profile's own `profile.toml`, found as the core finds it. A profile that ships
     /// with rita is not edited from the console.
     fn profile_file(&self, name: &str) -> Result<PathBuf, String> {
         let dirs = self.home.profile_dirs();
         let dir = dirs.iter().map(|d| d.join(name)).find(|d| d.join("profile.toml").is_file()).ok_or(format!(
-            "the profile {name} was not found, so the dial cannot be saved. Fix: check `rita profile show`."
+            "the profile {name} was not found, so it cannot be edited here. Fix: check `rita profile show`."
         ))?;
         if self.home.root.as_ref().is_some_and(|root| dir.starts_with(root)) {
             return Err(format!(
                 "the profile {name} ships with rita ({}), and the console does not edit shipped files. Fix: copy that \
-                 directory to {} (it is found first) and move the dial there.",
+                 directory to {} (it is found first) and make the change there.",
                 dir.display(),
                 self.home.config.join("profiles").join(name).display()
             ));
@@ -224,12 +240,21 @@ fn scalar(v: &toml::Value) -> String {
     }
 }
 
-/// Set `key` in the `[dials]` table of a profile's text, keeping every other line as it is. The
-/// result is parsed back and must differ from the original in that one value only.
+/// Set `key` in the `[dials]` table of a profile's text, keeping every other line as it is.
 fn set_dial(text: &str, key: &str, value: &toml::Value) -> Result<String, String> {
-    let refuse = |why: &str| format!("the profile could not be edited safely ({why}). Fix: edit [dials] in the profile by hand.");
-    if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
-        return Err(refuse("the dial's name is not a bare key"));
+    set_in(text, &["dials"], key, value)
+}
+
+/// Set `key` in the table `path` (`["dials"]`, `["config", "<plugin>"]`) of a profile's text,
+/// keeping every other line as it is. The result is parsed back and must differ from the original
+/// in that one value only.
+fn set_in(text: &str, path: &[&str], key: &str, value: &toml::Value) -> Result<String, String> {
+    let table = path.join(".");
+    let refuse =
+        |why: &str| format!("the profile could not be edited safely ({why}). Fix: edit [{table}] in the profile by hand.");
+    let bare = |k: &str| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !bare(key) || !path.iter().all(|p| bare(p)) {
+        return Err(refuse("the name is not a bare key"));
     }
     let line = format!("{key} = {}\n", scalar(value));
     let mut out: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
@@ -241,13 +266,13 @@ fn set_dial(text: &str, key: &str, value: &toml::Value) -> Result<String, String
         let trimmed = l.trim();
         if trimmed.starts_with('[') {
             section = trimmed.trim_start_matches('[').split(']').next().unwrap_or_default().trim().to_string();
-            if section == "dials" && header.is_none() {
+            if section == table && header.is_none() {
                 header = Some(i);
             }
             continue;
         }
         let names_key = trimmed.strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with('='));
-        if section == "dials" && names_key && !found {
+        if section == table && names_key && !found {
             *l = line.clone();
             found = true;
         }
@@ -255,17 +280,79 @@ fn set_dial(text: &str, key: &str, value: &toml::Value) -> Result<String, String
     match (found, header) {
         (true, _) => {}
         (false, Some(h)) => out.insert(h + 1, line),
-        (false, None) => out.push(format!("\n[dials]\n{line}")),
+        (false, None) => out.push(format!("\n[{table}]\n{line}")),
     }
     let after = out.concat();
     let parse = |s: &str| s.parse::<toml::Table>().map_err(|e| refuse(&e.to_string()));
     let mut want = parse(text)?;
-    let dials = want.entry("dials").or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    dials.as_table_mut().ok_or_else(|| refuse("dials is not a table"))?.insert(key.into(), value.clone());
+    let mut at = &mut want;
+    for p in path {
+        let next = at.entry(p.to_string()).or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        at = next.as_table_mut().ok_or_else(|| refuse(&format!("{p} is not a table")))?;
+    }
+    at.insert(key.into(), value.clone());
     if parse(&after)? != want {
         return Err(refuse("the edit would change more than the one value"));
     }
     Ok(after)
+}
+
+/// A new config key's TOML type, read from the text: true or false, a whole number, a number,
+/// else a string.
+fn inferred(value: &str) -> toml::Value {
+    match value {
+        "true" => toml::Value::Boolean(true),
+        "false" => toml::Value::Boolean(false),
+        v => v
+            .parse::<i64>()
+            .map(toml::Value::Integer)
+            .or_else(|_| v.parse::<f64>().map_err(|_| ()).and_then(|f| f.is_finite().then_some(f).ok_or(())).map(toml::Value::Float))
+            .unwrap_or_else(|()| toml::Value::String(v.to_string())),
+    }
+}
+
+fn kind(v: &Value) -> &'static str {
+    match v {
+        Value::String(_) => "string",
+        Value::Number(_) => "number",
+        Value::Bool(_) => "bool",
+        Value::Array(_) => "list",
+        _ => "table",
+    }
+}
+
+/// One config value as the console shows it. A secret-like key's value is never carried.
+fn config_entry(plugin: &str, key: &str, value: &Value, source: &[String], active: &str, read_only: bool) -> ConfigEntry {
+    let shown = match value {
+        _ if secret_like(key) => "set".to_string(),
+        Value::String(s) => s.clone(),
+        v => v.to_string(),
+    };
+    let kind = kind(value);
+    let scalar = !matches!(kind, "list" | "table");
+    let own = source.len() == 1 && source[0] == active;
+    let why = if secret_like(key) {
+        "a secret-like key: never shown or changed here".to_string()
+    } else if !scalar {
+        "a list or a table: edit it in the profile file".to_string()
+    } else if !own && !source.is_empty() {
+        format!("set by the profile {}: the active profile cannot replace it", source.join(" + "))
+    } else if source.is_empty() {
+        "not found in any profile file of the chain".to_string()
+    } else if read_only {
+        "the active profile ships with rita".to_string()
+    } else {
+        String::new()
+    };
+    ConfigEntry {
+        plugin: plugin.into(),
+        key: key.into(),
+        value: shown,
+        kind: kind.into(),
+        source: source.join(" + "),
+        editable: why.is_empty(),
+        why,
+    }
 }
 
 /// Replace a file in one step, so the engine never reads half of it.
@@ -540,6 +627,108 @@ impl ConsoleData for StoreData {
         Ok(dial_of(name, &now))
     }
 
+    fn config(&self) -> Result<ConfigView, String> {
+        let report = self.inspect()?;
+        let Some(profile) = report["profile"]["name"].as_str() else {
+            return Ok(ConfigView {
+                missing: Some("no profile is active, so no plugin config is in force. Fix: `rita profile use <name>`.".into()),
+                ..ConfigView::default()
+            });
+        };
+        let chain = strings(&report["profile"]["chain"]);
+        let read_only = self.profile_file(profile).err();
+        let sources = self.config_sources(&chain);
+        let config = report["profile"]["config"].as_object();
+        let mut entries = Vec::new();
+        for (plugin, table) in config.into_iter().flatten() {
+            for (key, value) in table.as_object().into_iter().flatten() {
+                let source = sources.get(&(plugin.clone(), key.clone())).cloned().unwrap_or_default();
+                entries.push(config_entry(plugin, key, value, &source, profile, read_only.is_some()));
+            }
+        }
+        let mut plugins: Vec<String> = report["plugins"].as_array().into_iter().flatten().map(|p| s(&p["name"])).collect();
+        plugins.extend(config.into_iter().flat_map(|c| c.keys().cloned()));
+        plugins.sort();
+        plugins.dedup();
+        Ok(ConfigView {
+            profile: profile.into(),
+            chain,
+            read_only,
+            plugins,
+            entries,
+            missing: config.is_none().then(|| "the engine's report has no plugin config (a daemon older than this binary?). Fix: restart the daemon.".into()),
+        })
+    }
+
+    /// A config edit is a profile edit, exactly as a dial move is: audited here
+    /// (`config_requested`), one line saved to the active profile's own file, then judged by the
+    /// engine. A new key applies at once; a replaced value is held as the pending change.
+    fn config_set(&self, plugin: &str, key: &str, value: &str, by: &str) -> Result<(ConfigEntry, bool), String> {
+        if secret_like(key) {
+            return Err(format!("{plugin}.{key} looks like a secret and is not changed from the console."));
+        }
+        let report = self.inspect()?;
+        let profile = report["profile"]["name"].as_str().ok_or(
+            "no profile is active, so there is no config to change. Fix: activate a profile with `rita profile use`.",
+        )?;
+        let file = self.profile_file(profile)?;
+        let chain = strings(&report["profile"]["chain"]);
+        let id = (plugin.to_string(), key.to_string());
+        let current = report["profile"]["config"][plugin].get(key).cloned();
+        let source = self.config_sources(&chain).get(&id).cloned().unwrap_or_default();
+        let new = match &current {
+            Some(cur) => {
+                let entry = config_entry(plugin, key, cur, &source, profile, false);
+                if !entry.editable {
+                    return Err(format!("{plugin}.{key} is not changed from the console: {}. Fix: edit the profile file.", entry.why));
+                }
+                typed(&format!("{plugin}.{key}"), cur, value)?
+            }
+            None => inferred(value),
+        };
+        let before = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let after = set_in(&before, &["config", plugin], key, &new)?;
+        let from = current.clone().unwrap_or(Value::Null);
+        let row = NewAudit {
+            ts_ms: util::now_ms(),
+            event: "policy".into(),
+            decision: "config_requested".into(),
+            rule: format!("config {plugin}.{key}"),
+            reason: format!(
+                "config {plugin}.{key}: {} -> {} by {by} in the console; the policy check applies it or holds it",
+                if current.is_some() { from.to_string() } else { "(not set)".into() },
+                scalar(&new)
+            ),
+            detail: json!({"plugin": plugin, "key": key, "from": from, "to": value, "profile": profile, "via": "console"}).to_string(),
+            ..Default::default()
+        };
+        self.store.audit_append(&row).map_err(|e| format!("the audit record cannot be written ({e}); nothing was changed"))?;
+        save(&file, &after)?;
+        self.reload();
+        let report = self.inspect()?;
+        let fact = format!("config {plugin}.{key}");
+        let waits = report["pending"]["diff"].as_array().is_some_and(|d| {
+            d.iter().any(|l| l.as_str().is_some_and(|l| l.contains(&format!("{fact}:")) || l.contains(&format!("{fact} "))))
+        });
+        if let (Some(why), false) = (report["held"].as_str(), waits) {
+            // Not a loosening that waits: the profile no longer loads. Put the file back.
+            save(&file, &before)?;
+            self.reload();
+            return Err(format!(
+                "with {plugin}.{key} = {} the profile does not load ({why}), so the edit was undone. Fix: choose another value.",
+                scalar(&new)
+            ));
+        }
+        let now = report["profile"]["config"][plugin].get(key).cloned();
+        let source = self.config_sources(&chain).get(&id).cloned().unwrap_or_default();
+        let entry = match &now {
+            Some(v) => config_entry(plugin, key, v, &source, profile, false),
+            // A new key that waits: nothing is in force yet.
+            None => ConfigEntry { plugin: plugin.into(), key: key.into(), kind: "unset".into(), ..ConfigEntry::default() },
+        };
+        Ok((entry, !waits))
+    }
+
     fn evals(&self) -> Result<Evals, String> {
         let mut e = Evals::default();
         let mut seen = std::collections::BTreeSet::new();
@@ -694,4 +883,151 @@ mod tests {
         assert!(dial_of("sign_only_secrets", &json!(["k"])).free.eq(&false));
         assert!(dial_of("session_idle_minutes", &json!(30)).free);
     }
+
+    /// A temp instance: `me` extends `base`, and is active. `shipped` puts both under the root, as
+    /// profiles that ship with rita.
+    /// `None` (the test is skipped) when the environment names profiles of its own: the engine
+    /// would load the operator's real profile, and an edit could land in it.
+    fn instance(shipped: bool) -> Option<(StoreData, PathBuf)> {
+        if ["RITA_PROFILE", "RITA_PROFILE_PATH", "RITA_HOME"].iter().any(|k| std::env::var_os(k).is_some()) {
+            eprintln!("console config test: SKIPPED (RITA_PROFILE, RITA_PROFILE_PATH or RITA_HOME is set)");
+            return None;
+        }
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("rita-console-config-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let profiles = if shipped { dir.join("root/profiles") } else { dir.join("profiles") };
+        std::fs::create_dir_all(profiles.join("base/policy")).unwrap();
+        std::fs::create_dir_all(profiles.join("me")).unwrap();
+        std::fs::write(profiles.join("base/policy/base.json"), r#"{"rules": []}"#).unwrap();
+        std::fs::write(
+            profiles.join("base/profile.toml"),
+            "[profile]\nname = \"base\"\n[policy]\nfiles = [\"policy/base.json\"]\n[config.demo]\nstrict = true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            profiles.join("me/profile.toml"),
+            "# mine\n[profile]\nname = \"me\"\nextends = \"base\"\n\n[config.demo]\nlabel = \"a b\" # kept\nlimit = 5\nratio = 0.5\napi_token = \"handle:demo\"\nitems = [\"x\"]\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("config.toml"), "profile = \"me\"\nprofile_auto_create = \"off\"\n").unwrap();
+        let mut home = Home::at(&dir);
+        if shipped {
+            home.root = Some(dir.join("root"));
+        }
+        let store = app::open_store(&home).unwrap();
+        Some((StoreData { home, store, engine: Mutex::new(None) }, dir))
+    }
+
+    fn file(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("profiles/me/profile.toml")).unwrap()
+    }
+
+    fn in_force(d: &StoreData, key: &str) -> Value {
+        d.inspect().unwrap()["profile"]["config"]["demo"][key].clone()
+    }
+
+    #[test]
+    fn the_config_view_says_where_each_value_comes_from_and_masks_secrets() {
+        let Some((d, dir)) = instance(false) else { return };
+        let v = d.config().unwrap();
+        assert_eq!((v.profile.as_str(), v.chain.clone(), v.read_only.clone()), ("me", vec!["base".to_string(), "me".into()], None));
+        let e = |k: &str| v.entries.iter().find(|e| e.key == k).unwrap().clone();
+        assert_eq!((e("label").value.as_str(), e("label").kind.as_str(), e("label").source.as_str(), e("label").editable), ("a b", "string", "me", true));
+        assert_eq!((e("limit").kind.as_str(), e("ratio").kind.as_str()), ("number", "number"));
+        assert!(!e("strict").editable && e("strict").source == "base" && e("strict").why.contains("base"));
+        assert!(!e("items").editable && e("items").kind == "list");
+        // Seeded red: a secret-like key's value never leaves the backend.
+        assert_eq!((e("api_token").value.as_str(), e("api_token").editable), ("set", false));
+        assert!(!format!("{v:?}").contains("handle:demo"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_new_key_applies_at_once_and_keeps_its_type() {
+        let Some((d, dir)) = instance(false) else { return };
+        let (e, applied) = d.config_set("demo", "retries", "3", "operator").unwrap();
+        assert!(applied, "a new key counts as tightening");
+        assert_eq!((e.value.as_str(), e.kind.as_str()), ("3", "number"));
+        assert_eq!(in_force(&d, "retries"), json!(3));
+        let text = file(&dir);
+        assert!(text.contains("[config.demo]\nretries = 3\n") && text.contains("# kept") && text.contains("# mine"), "{text}");
+        assert!(d.inspect().unwrap()["pending"].is_null());
+        let rows = d.store.audit_query(&AuditQuery { limit: 100, ..AuditQuery::default() }).unwrap();
+        let asked: Vec<_> = rows.iter().filter(|r| r.body.decision == "config_requested").collect();
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].body.rule == "config demo.retries" && asked[0].body.reason.contains("by operator in the console"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn replacing_a_value_waits_as_the_pending_policy_change() {
+        let Some((d, dir)) = instance(false) else { return };
+        assert_eq!(in_force(&d, "limit"), json!(5));
+        let (e, applied) = d.config_set("demo", "limit", "9", "operator").unwrap();
+        assert!(!applied, "a replaced value loosens");
+        assert_eq!(e.value, "5", "the value in force stays");
+        assert_eq!(in_force(&d, "limit"), json!(5));
+        let report = d.inspect().unwrap();
+        let diff: Vec<String> = strings(&report["pending"]["diff"]);
+        assert!(diff.contains(&"changed: config demo.limit: 5 -> 9".to_string()), "{diff:?}");
+        // The file holds a number, not the text "9".
+        assert!(file(&dir).contains("\nlimit = 9\n"));
+        assert!(d.policy().unwrap().change.is_some_and(|c| c.status == "pending"));
+        // A bool stays a bool, a number a number; a parent's value, a list and a secret are refused.
+        assert!(d.config_set("demo", "ratio", "lots", "operator").unwrap_err().contains("Fix: send a number"));
+        assert!(d.config_set("demo", "strict", "false", "operator").unwrap_err().contains("base"));
+        assert!(d.config_set("demo", "items", "y", "operator").unwrap_err().contains("list"));
+        assert!(d.config_set("demo", "api_token", "x", "operator").unwrap_err().contains("secret"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_profile_that_ships_with_rita_is_not_edited() {
+        let Some((d, dir)) = instance(true) else { return };
+        assert!(d.config().unwrap().read_only.is_some_and(|w| w.contains("ships with rita")));
+        let before = std::fs::read_to_string(dir.join("root/profiles/me/profile.toml")).unwrap();
+        assert!(d.config_set("demo", "retries", "3", "operator").unwrap_err().contains("ships with rita"));
+        assert_eq!(std::fs::read_to_string(dir.join("root/profiles/me/profile.toml")).unwrap(), before);
+        let rows = d.store.audit_query(&AuditQuery { limit: 100, ..AuditQuery::default() }).unwrap();
+        assert!(!rows.iter().any(|r| r.body.decision == "config_requested"), "refused before it is audited");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Red: an edit after which the profile no longer loads is put back.
+    #[test]
+    fn an_edit_the_profile_cannot_load_is_put_back() {
+        let Some((d, dir)) = instance(false) else { return };
+        assert_eq!(in_force(&d, "limit"), json!(5));
+        let before = file(&dir);
+        // The parent's policy file disappears, so the next reload of the chain fails.
+        std::fs::remove_file(dir.join("profiles/base/policy/base.json")).unwrap();
+        let err = d.config_set("demo", "retries", "3", "operator").unwrap_err();
+        assert!(err.contains("does not load") && err.contains("undone"), "{err}");
+        assert_eq!(file(&dir), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_config_value_is_set_in_its_own_table() {
+        let text = "[dials]\nlimit = 1\n[config.demo]\nlimit = 5\n[config.other]\nlimit = 7\n";
+        let out = set_in(text, &["config", "demo"], "limit", &toml::Value::Integer(6)).unwrap();
+        let t: toml::Table = out.parse().unwrap();
+        assert_eq!(
+            (t["dials"]["limit"].as_integer(), t["config"]["demo"]["limit"].as_integer(), t["config"]["other"]["limit"].as_integer()),
+            (Some(1), Some(6), Some(7))
+        );
+        // No table yet: one is added. A table written as dotted keys cannot be edited safely.
+        let out = set_in("[profile]\nname = \"me\"\n", &["config", "new"], "on", &toml::Value::Boolean(true)).unwrap();
+        assert_eq!(out.parse::<toml::Table>().unwrap()["config"]["new"]["on"].as_bool(), Some(true));
+        assert!(set_in("[config]\ndemo.limit = 5\n", &["config", "demo"], "limit", &toml::Value::Integer(6)).is_err());
+        assert!(set_in(text, &["config", "de mo"], "limit", &toml::Value::Integer(6)).is_err());
+        assert_eq!(inferred("true"), toml::Value::Boolean(true));
+        assert_eq!(inferred("4"), toml::Value::Integer(4));
+        assert_eq!(inferred("4.5"), toml::Value::Float(4.5));
+        assert_eq!(inferred("four"), toml::Value::String("four".into()));
+        assert_eq!(inferred("inf"), toml::Value::String("inf".into()));
+    }
+
 }
