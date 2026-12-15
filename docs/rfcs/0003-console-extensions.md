@@ -1,6 +1,6 @@
 # RFC 0003: the console, always on, extended by modules
 
-- Status: accepted (operator, 2026-12-15); built in the phases below
+- Status: decided 2026-12-15 at the operator's request; open to review; built in the phases below
 - Scope: the console crate, `rita up`, config.toml `[console]`, the protocol (a view schema), the SDKs
 - Not in scope: a public console; hosting another module's web app inside the console
 
