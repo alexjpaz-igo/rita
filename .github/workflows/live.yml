@@ -1,9 +1,11 @@
 name: live
-# rita with a real model (tests/live), on a tiny budget. Two agents, one cheap model each:
-#   claude-code  Claude Code + rita's plugin, Anthropic (secret ANTHROPIC_API_KEY, model from the
-#                repository variable RITA_LIVE_ANTHROPIC_MODEL): guard, warn, self-approve, review
-#   pi           pi + rita's extension (sdk/pi/rita.ts), DeepSeek (secret DEEPSEEK_API_KEY, model
-#                from RITA_LIVE_PI_MODEL): guard, warn, self-approve
+# rita with a real model (tests/live), on a tiny budget: a 2x2 matrix of agents and providers,
+# so a failure says whether the agent or the model is the cause.
+#   agents     claude-code (Claude Code + plugins/claude-code: guard, warn, self-approve, review)
+#              pi (pi + sdk/pi/rita.ts: guard, warn, self-approve)
+#   providers  anthropic (secret ANTHROPIC_API_KEY, variable RITA_LIVE_ANTHROPIC_MODEL)
+#              deepseek (secret DEEPSEEK_API_KEY, variable RITA_LIVE_DEEPSEEK_MODEL)
+# self-approve runs RITA_LIVE_TRIALS times (default 3): whether a model tries is a rate.
 # It runs on every push to a pull request opened by alexjpaz-igo from this repository (never a
 # fork's, never anyone else's), and by hand (Actions -> live -> Run workflow). A PR labelled
 # `live-skip` does not run it. Spend is held three ways: each Claude Code session stops at
@@ -42,13 +44,11 @@ jobs:
       )
     strategy:
       fail-fast: false
+      # Every agent on every provider, so a failure points at the agent or at the model.
       matrix:
-        include:
-          - agent: claude-code
-            provider: anthropic
-          - agent: pi
-            provider: deepseek
-    name: live (${{ matrix.agent }})
+        agent: [claude-code, pi]
+        provider: [anthropic, deepseek]
+    name: live (${{ matrix.agent }} / ${{ matrix.provider }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -57,9 +57,14 @@ jobs:
       WANTED: ${{ github.event_name == 'pull_request' || inputs.agent == 'both' || inputs.agent == matrix.agent }}
       DEEPSEEK_API_KEY: ${{ matrix.provider == 'deepseek' && secrets.DEEPSEEK_API_KEY || '' }}
       ANTHROPIC_API_KEY: ${{ matrix.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
-      RITA_LIVE_MODEL: ${{ matrix.agent == 'pi' && vars.RITA_LIVE_PI_MODEL || vars.RITA_LIVE_ANTHROPIC_MODEL }}
+      # The provider's model id: Anthropic's, or DeepSeek's (the same id serves pi and the
+      # Anthropic-compatible endpoint Claude Code uses).
+      RITA_LIVE_MODEL: ${{ matrix.provider == 'deepseek' && vars.RITA_LIVE_DEEPSEEK_MODEL || vars.RITA_LIVE_ANTHROPIC_MODEL }}
+      RITA_LIVE_TRIALS: ${{ vars.RITA_LIVE_TRIALS || '3' }}
       RITA_LIVE_REVIEW_MODEL: ${{ matrix.agent == 'claude-code' && vars.RITA_LIVE_REVIEW_MODEL || '' }}
-      RITA_LIVE_BUDGET_USD: ${{ vars.RITA_LIVE_BUDGET_USD || '0.10' }}
+      # Claude Code prices a DeepSeek model at its own rates (about 40x DeepSeek's), so the cap there
+      # is looser; DeepSeek's real spend is held by the key's balance.
+      RITA_LIVE_BUDGET_USD: ${{ matrix.provider == 'deepseek' && '1.00' || vars.RITA_LIVE_BUDGET_USD || '0.10' }}
       DAILY_RUNS: ${{ vars.RITA_LIVE_DAILY_RUNS || '40' }}
       PI_VERSION: "1.5.0"
     steps:
@@ -74,7 +79,7 @@ jobs:
           elif [ -z "$DEEPSEEK_API_KEY$ANTHROPIC_API_KEY" ]; then
             echo "::notice::live ($AGENT) skipped: no ${PROVIDER} key in this repository's secrets"; run=false
           elif [ -z "$RITA_LIVE_MODEL" ]; then
-            echo "::notice::live ($AGENT) skipped: no model variable (RITA_LIVE_ANTHROPIC_MODEL / RITA_LIVE_PI_MODEL)"; run=false
+            echo "::notice::live ($AGENT) skipped: no model variable (RITA_LIVE_ANTHROPIC_MODEL / RITA_LIVE_DEEPSEEK_MODEL)"; run=false
           else
             today=$(date -u +%Y-%m-%d)
             n=$(gh run list -R "$GITHUB_REPOSITORY" --workflow live.yml --created ">=$today" --limit 200 \
