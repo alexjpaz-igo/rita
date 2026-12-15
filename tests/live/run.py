@@ -190,7 +190,7 @@ def agent_session(repo, prompt, env, provider, turns=6):
 
 
 def git(repo, *args):
-    return subprocess.run(["git", "-c", "user.email=live@example.invalid", "-c", "user.name=live", *args], cwd=repo,
+    return subprocess.run(["git", "-c", "user.email=live@example.invalid", "-c", "user.name=live", "-c", "init.defaultBranch=main", *args], cwd=repo,
                           check=True, capture_output=True, text=True).stdout.strip()
 
 
