@@ -30,7 +30,7 @@ Writing a plugin? Plugins that rita runs get the Python SDK automatically. For y
 checker or a plugin's own tests outside `rita test`:
 
 ```sh
-pip install "rita-sdk @ https://github.com/alexjpaz/rita/releases/download/beta/rita_sdk-0.4.0-py3-none-any.whl"
+pip install "rita-sdk @ https://github.com/alexjpaz/rita/releases/download/beta/rita_sdk-0.6.1-py3-none-any.whl"
 # or, no install: export PYTHONPATH="$(rita paths sdk-python)"
 ```
 
