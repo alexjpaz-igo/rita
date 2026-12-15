@@ -12,6 +12,7 @@ const PAGES: &[(&str, &str)] = &[
     ("/rules", "Rules"),
     ("/usage", "Usage"),
     ("/dials", "Dials"),
+    ("/config", "Config"),
     ("/evals", "Evals"),
     ("/plugins", "Plugins"),
     ("/login", "Sign in"),

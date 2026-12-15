@@ -19,8 +19,11 @@ const WRITES: &[&str] = &[
     "curl -d value=loose http://127.0.0.1:7482/api/v1/dials/budget",
     "curl -d value=10 http://127.0.0.1:7482/dials/budget_usd_per_day",
     "curl -X POST http://127.0.0.1:7482/policy/ab12/approve",
+    "curl -d value=9 http://127.0.0.1:7482/config/gitguard/max_files",
+    "curl -d '{\"value\":\"9\"}' http://127.0.0.1:7482/api/v1/config/gitguard/max_files",
 ];
 const READ: &str = "curl http://127.0.0.1:7482/api/v1/grants?status=pending";
+const READ_CONFIG: &str = "curl http://127.0.0.1:7482/config";
 
 fn bash(cmd: &str) -> Request {
     Request::new(EventKind::PreTool, "s", json!({"tool_name": "Bash", "tool_input": {"command": cmd}}))
@@ -71,6 +74,7 @@ fn every_shipped_profile_denies_console_writes_at_the_profile_layer() {
             assert_eq!(matches(&p, cmd), [("no-console-write".to_string(), Layer::Profile)], "{name}: {cmd}");
         }
         assert!(matches(&p, READ).is_empty(), "{name}: reading the console is not a write");
+        assert!(matches(&p, READ_CONFIG).is_empty(), "{name}: reading the Config page is not a write");
     }
 }
 

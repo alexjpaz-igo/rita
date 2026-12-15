@@ -15,9 +15,9 @@
       "id": "no-console-write",
       "tool": "^Bash$",
       "field": "command",
-      "pattern": "/(?:grants|policy)/[^/\\s\"']+/(?:approve|deny|revoke|reject)\\b|/api/v1/dials/|https?://[^/\\s\"']+/dials/[^/\\s\"'?]|(?i:x-rita-operator-token)|\\brita_op=",
+      "pattern": "/(?:grants|policy)/[^/\\s\"']+/(?:approve|deny|revoke|reject)\\b|/api/v1/(?:dials|config)/|https?://[^/\\s\"']+/(?:dials|config)/[^/\\s\"'?]|(?i:x-rita-operator-token)|\\brita_op=",
       "decision": "deny",
-      "reason": "The console's write routes (deciding a grant or a policy change, moving a dial) are the operator's.",
+      "reason": "The console's write routes (deciding a grant or a policy change, moving a dial, changing plugin config) are the operator's.",
       "fix": "Tell the operator which grant you need and why. They decide in the console or with `rita grant` in their own terminal."
     }
   ]

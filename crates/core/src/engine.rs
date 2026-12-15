@@ -1162,6 +1162,7 @@ impl Engine {
                 "name": p.name, "chain": p.chain, "description": p.description,
                 "switches": p.switches.iter().map(|(k, v)| (k.clone(), json!(v.as_str()))).collect::<Map<_, _>>(),
                 "required": p.required, "dials": toml_to_json(&p.dials), "aliases": p.aliases,
+                "config": p.config.iter().map(|(k, t)| (k.clone(), toml_to_json(t))).collect::<Map<_, _>>(),
             })),
             "error": l.error,
             "held": self.held.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|h| h.1.clone()),

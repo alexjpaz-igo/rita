@@ -55,6 +55,7 @@ fail is itself a failure.
 | `60-learn-share` | A session reaches the learn plugin, a proposal is recorded at session end, and `rita share` alone pushes the findings branch and opens a draft pull request; organisation content and deny-listed identifiers are refused |
 | `61-theme-display` | A name theme changes displayed words and one key in the operator's local file; commands, files, audit rows and protocol fields stay canonical |
 | `90-console-dial-tighten` | Lowering a budget dial in the console is audited and applies at once with the operator token; without it nothing moves; under `minimal` the agent's shell cannot reach the write route (`no-console-write`); the console never raises it |
+| `91-console-config` | A plugin config edit takes the dial path: a new key is audited and applies at once as a number; a replaced value waits as the pending policy change, linked from every page's header, until the operator approves it; a secret-like value is never shown; under `minimal` the agent's shell cannot reach the write route and the parent's values are read-only |
 | `91-console-dial-loosen` | A dial move that loosens is audited and waits as the pending policy change; the value in force stays until the operator approves it on the Policy page |
 | `92-console-evals` | The Evals page shows the scout rig's shipped scores and the learn gate's kept and rejected candidates with scores before and after; it is read-only |
 | `93-console-activity-place` | Activity shows each session's device and git checkout name (never the path), for open and ended sessions |

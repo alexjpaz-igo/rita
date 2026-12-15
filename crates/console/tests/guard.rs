@@ -12,10 +12,13 @@ const WRITES: &[(&str, &str)] = &[
     ("/grants/g1/deny", ""),
     ("/grants/g1/revoke", ""),
     ("/dials/autonomy", "value=preflight"),
+    ("/config/notify/max_per_hour", "value=6"),
+    ("/config/notify", "key=retries&value=3"),
     ("/api/v1/grants/g1/approve", r#"{"scope":"duration","duration_ms":1800000}"#),
     ("/api/v1/grants/g1/deny", "{}"),
     ("/api/v1/grants/g1/revoke", "{}"),
     ("/api/v1/dials/autonomy", r#"{"value":"preflight"}"#),
+    ("/api/v1/config/notify/max_per_hour", r#"{"value":"6"}"#),
 ];
 
 fn untouched(f: &Fixture) {
@@ -186,6 +189,7 @@ fn reads_are_open_on_loopback_and_a_get_never_changes_anything() {
         "/rules",
         "/usage",
         "/dials",
+        "/config",
         "/plugins",
         "/api/v1/activity",
         "/api/v1/grants",
@@ -193,6 +197,7 @@ fn reads_are_open_on_loopback_and_a_get_never_changes_anything() {
         "/api/v1/rules",
         "/api/v1/usage",
         "/api/v1/dials",
+        "/api/v1/config",
         "/api/v1/plugins",
         "/api/v1/whoami",
     ] {
