@@ -131,8 +131,14 @@ pub fn unit(exe: &Path, log: &Path, env: &[(String, String)]) -> String {
 }
 
 fn uid() -> u32 {
+    // Declared here rather than through the `libc` crate: on macOS, using that crate links
+    // libiconv and libcharset (its extern blocks carry `#[link(name = "iconv")]`), which not every
+    // Mac has, and the release's check_binary refuses the binary. getuid is in libSystem/glibc.
+    extern "C" {
+        fn getuid() -> u32;
+    }
     // SAFETY: getuid has no preconditions and cannot fail.
-    unsafe { libc::getuid() }
+    unsafe { getuid() }
 }
 
 /// Run the loader (`launchctl`, `systemctl`, or `RITA_SERVICE_LOADER` in tests). Prints the command.
