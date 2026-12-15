@@ -50,6 +50,10 @@ start. Run `sync` again after changing the profile. Every generated file is list
 | `rita claude-code clean` | Removes the generated files, keeping (and naming) any you edited unless `--force`, and takes back only the `CLAUDE_CODE_PLUGIN_DIRS` entries `--register` added |
 | `rita claude-code reset` | `clean --force`, then Claude Code's settings as they were before rita: the original bytes, kept by `--register` in `settings.before-rita.json`, when nothing else in the file changed; otherwise the current file without rita's entries. Then rita's `claude-code` state is gone |
 
+`sync` also writes the index of every tool the rules name, which the `refs` plugin uses to point a
+session at the stale rule when one of those tools does not exist. `rita refs check` checks every
+tool, link and declared name in those files against its source: see [rule references](rule-references.md).
+
 All of them take `--dry-run`. `--register` rewrites the settings file as sorted, two-space JSON; `reset`
 puts the original back. `CLAUDE_CONFIG_DIR` moves the settings file, as it does for Claude Code.
 

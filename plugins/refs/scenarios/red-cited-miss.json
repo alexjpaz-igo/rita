@@ -1,0 +1,6 @@
+{"name": "seeded red: a lookup of a tool a rule cites, which does not exist, names the rule",
+ "event": "post_tool",
+ "input": {"tool_name": "ToolSearch", "tool_input": {"query": "select:mcp__plugin_igo_igo-sentry__sentry_list_issues"},
+           "tool_response": "No matching deferred tools found"},
+ "config": {"index_path": "fixtures/index.json"},
+ "expect": {"decision": "allow", "context_contains": "igo-observability/rules/igo-observability.md:12 names it"}}

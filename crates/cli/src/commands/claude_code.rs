@@ -71,7 +71,16 @@ pub fn run(m: &ArgMatches) -> i32 {
     let result = match name {
         "sync" => sources(&home).and_then(|(profile, src)| {
             let root = home.root.as_ref().map(|r| r.join("plugins/claude-code")).filter(|p| p.join(".claude-plugin").is_dir());
-            ws.sync(&profile, &src, force, sub.get_flag("register").then_some(root).flatten().as_deref(), sub.get_flag("register"), dry)
+            let mut lines =
+                ws.sync(&profile, &src, force, sub.get_flag("register").then_some(root).flatten().as_deref(), sub.get_flag("register"), dry)?;
+            if !dry {
+                // The refs plugin names the stale rule when a session misses a tool; it reads this index.
+                match super::refs::write_index(&home, &src) {
+                    Ok(p) => lines.push(format!("wrote the rule reference index {}", p.display())),
+                    Err(e) => lines.push(format!("rita refs: could not write the index: {e}")),
+                }
+            }
+            Ok(lines)
         }),
         "status" => ws.status().map(|v| {
             if sub.get_flag("json") { vec![v.to_string()] } else { describe(&v) }
@@ -101,7 +110,7 @@ pub fn settings_path() -> PathBuf {
 }
 
 /// The active profile's name and its enabled skill plugins, as (name, directory).
-fn sources(home: &rita_core::util::Home) -> Result<(String, Vec<(String, PathBuf)>), String> {
+pub(crate) fn sources(home: &rita_core::util::Home) -> Result<(String, Vec<(String, PathBuf)>), String> {
     let name = home.active_profile().ok_or("no active profile. Fix: `profile = \"<name>\"` in config.toml, RITA_PROFILE, or --profile <name>")?;
     if let Some((_, file, base)) = super::profile::ensure_active(home) {
         eprintln!("rita: profile {name:?} was not found; created {} from {base:?}.", file.display());

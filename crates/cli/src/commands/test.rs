@@ -137,6 +137,13 @@ fn test_plugin(dir: &Path, home: &Home, cargo: bool) -> Result<String, String> {
     if !files.is_empty() {
         ran.push(format!("{} scenario(s)", files.len()));
     }
+    if manifest.has_kind("skill") {
+        // What its rules, skills and agents name must exist: `rita refs check --offline` for this plugin.
+        let n = crate::commands::refs::test_plugin(home, &name, dir)?;
+        if n > 0 {
+            ran.push(format!("{n} reference(s)"));
+        }
+    }
     if ran.is_empty() && !cargo && manifest.tier == Tier::Builtin {
         ran.push("Rust unit tests run by `cargo test`".into());
     }

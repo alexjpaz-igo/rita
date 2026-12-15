@@ -1,0 +1,4 @@
+{"v": 1,
+ "tools": {"mcp__plugin_igo_igo-sentry__sentry_list_issues": ["igo-observability/rules/igo-observability.md:12"],
+           "mcp__sentry__*": ["igo-observability/rules/igo-observability.md:3"]},
+ "plugins": {"igo-observability": "/checkout/skills/igo-observability"}}
