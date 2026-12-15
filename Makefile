@@ -47,6 +47,7 @@ test: build conformance ## Unit and integration tests, both SDKs, every plugin's
 	$(PY) -m unittest discover -s deploy/tests
 	$(PY) -m unittest discover -s tests/install
 	$(PY) -m unittest discover -s tools/tests
+	$(PY) -m unittest discover -s tests/live/tests
 
 conformance: build ## Both SDKs against the protocol cases; the schemas; a broken plugin must fail.
 	$(PY) proto/conformance/run.py --schemas
