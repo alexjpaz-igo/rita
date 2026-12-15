@@ -40,8 +40,10 @@ use rita_core::{grants, operator, util, Answer, Asker, Engine};
 use rita_sdk::{EventKind, Request};
 use rita_store::Store;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 pub const MODES: &[&str] = &["token", "chat", "channel", "auto", "deny"];
 const BUILT_IN: &[&str] = &["token", "channel"];
@@ -189,6 +191,25 @@ impl Config {
         tags
     }
 
+    /// The tags of a call: those of the targets its input names, and those of the `owner/repo` of
+    /// the git `origin` remote around its working directory (so `gh issue create` in an
+    /// InspectionGo checkout carries InspectionGo's tags without `-R`). Both count: a call that
+    /// names another repository than its checkout carries the tags of both. Returns the repo too.
+    pub fn tags_for_call(&self, req: &Request) -> (Vec<String>, Option<String>) {
+        let text = match req.event {
+            EventKind::Prompt => req.input["prompt"].as_str().unwrap_or_default().to_string(),
+            _ => req.tool_input().to_string(),
+        };
+        let mut tags = self.tags_for(&text);
+        let repo = origin_repo(req.cwd());
+        for t in repo.as_deref().map(|r| self.tags_for(r)).unwrap_or_default() {
+            if !tags.contains(&t) {
+                tags.push(t);
+            }
+        }
+        (tags, repo)
+    }
+
     /// Who may answer an ask in this context, and which setting said so.
     pub fn resolve(&self, ctx: &Context) -> Resolution {
         let mut found = self.modes(Some("rules"), &ctx.rule).map(|(m, f)| (m, format!("rule {} ({f})", ctx.rule)));
@@ -246,6 +267,68 @@ pub fn parse_modes(v: &toml::Value) -> Result<Vec<String>, String> {
         }
     }
     Ok(out)
+}
+
+/// The `owner/repo` of the git `origin` remote of the checkout around `cwd`, read from its config
+/// file: no git process, no network. None outside a checkout or without an `origin`. Cached per
+/// directory for the life of the process (a changed remote is seen after `rita restart`).
+pub fn origin_repo(cwd: &str) -> Option<String> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    if cwd.is_empty() {
+        return None;
+    }
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(hit) = cache.lock().unwrap_or_else(|p| p.into_inner()).get(cwd) {
+        return hit.clone();
+    }
+    let found = origin_url(Path::new(cwd)).and_then(|u| repo_of_url(&u));
+    cache.lock().unwrap_or_else(|p| p.into_inner()).insert(cwd.to_string(), found.clone());
+    found
+}
+
+/// The `url` of `[remote "origin"]` in the git config of the checkout around `cwd`. A worktree's
+/// `.git` file points at its git dir, whose `commondir` holds the shared config.
+fn origin_url(cwd: &Path) -> Option<String> {
+    let top = cwd.ancestors().find(|d| d.join(".git").exists())?;
+    let mut git = top.join(".git");
+    if git.is_file() {
+        let text = std::fs::read_to_string(&git).ok()?;
+        git = top.join(text.trim().strip_prefix("gitdir:")?.trim());
+        if let Ok(common) = std::fs::read_to_string(git.join("commondir")) {
+            git = git.join(common.trim());
+        }
+    }
+    let config = std::fs::read_to_string(git.join("config")).ok()?;
+    let mut origin = false;
+    for line in config.lines().map(str::trim) {
+        if line.starts_with('[') {
+            origin = line.split_whitespace().collect::<String>() == "[remote\"origin\"]";
+        } else if let Some((k, v)) = line.split_once('=').filter(|_| origin) {
+            if k.trim() == "url" {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+/// `owner/repo` from a remote URL: `git@host:owner/repo.git`, `ssh://git@host/owner/repo`,
+/// `https://[user@]host/owner/repo.git`. None for a local path.
+pub fn repo_of_url(url: &str) -> Option<String> {
+    let url = url.trim().trim_end_matches('/');
+    let path = match url.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?.1,
+        None => match url.split_once(':') {
+            Some((host, path)) if !host.contains('/') => path,
+            _ => return None,
+        },
+    };
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    match parts.as_slice() {
+        [.., owner, repo] => Some(format!("{owner}/{repo}")),
+        _ => None,
+    }
 }
 
 pub struct Context {
@@ -459,15 +542,19 @@ impl Asker for Modes {
     fn ask(&self, engine: &Engine, req: &Request, rule: &str, grant: &str, reason: &str, dry: bool) -> Answer {
         let loaded = engine.loaded();
         let config = Config::load(loaded.profile.as_ref());
+        let (tags, repo) = config.tags_for_call(req);
         let ctx = Context {
             rule: rule.into(),
-            tags: config.tags_for(&req.tool_input().to_string()),
+            tags,
             kind: req.input["agent_kind"].as_str().unwrap_or("headless").into(),
             permission_mode: req.input["permission_mode"].as_str().unwrap_or_default().into(),
         };
         let r = config.resolve(&ctx);
         let (scope, _) = config.chat_scope();
         let mut approval = json!({"modes": r.modes, "source": r.source, "tags": ctx.tags, "agent": ctx.kind});
+        if let Some(repo) = repo {
+            approval["repo"] = json!(repo);
+        }
         if !r.limits.is_empty() {
             approval["limits"] = json!(r.limits);
         }
@@ -540,6 +627,10 @@ impl Asker for Modes {
             }
         }
         Answer::Ask { how: Some(how), approval }
+    }
+
+    fn tags(&self, engine: &Engine, req: &Request) -> Vec<String> {
+        Config::load(engine.loaded().profile.as_ref()).tags_for_call(req).0
     }
 }
 
@@ -897,6 +988,60 @@ mod tests {
         assert_eq!(c.tags_for("psql -h db.internal"), ["prod"]);
         assert!(c.tags_for("kubectl --context shop-production apply").is_empty(), "a longer name is another target");
         assert_eq!(c.tags_for("deploy shop-dev"), ["dev"]);
+    }
+
+    #[test]
+    fn a_remote_url_names_its_owner_and_repo() {
+        for (url, want) in [
+            ("git@github.com:InspectionGo/home_binder_ex.git", "InspectionGo/home_binder_ex"),
+            ("https://github.com/HavenSandbox/rita-igo", "HavenSandbox/rita-igo"),
+            ("https://x-access-token@github.com/HavenSandbox/rita-igo.git/", "HavenSandbox/rita-igo"),
+            ("ssh://git@github.com/alexjpaz-igo/rita.git", "alexjpaz-igo/rita"),
+        ] {
+            assert_eq!(repo_of_url(url).as_deref(), Some(want), "{url}");
+        }
+        for url in ["/srv/git/rita", "../rita", "", "https://github.com/"] {
+            assert_eq!(repo_of_url(url), None, "{url}");
+        }
+    }
+
+    /// Seeded red: the checkout's origin tags a call that names no repository, a worktree reads the
+    /// shared config, and no checkout or no origin means no repo tags.
+    #[test]
+    fn a_call_carries_the_tags_of_its_checkouts_origin() {
+        let root = std::env::temp_dir().join(format!("rita-origin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let remote = |url: &str| format!("[core]\n\tbare = false\n[remote \"upstream\"]\n\turl = git@github.com:a/b.git\n[remote \"origin\"]\n\turl = {url}\n");
+        write("igo/.git/config", &remote("git@github.com:InspectionGo/home_binder_ex.git"));
+        write("sandbox/.git/config", &remote("https://github.com/HavenSandbox/haven-funnel.git"));
+        write("sandbox/.git/worktrees/wt/commondir", "../..\n");
+        write("wt/.git", &format!("gitdir: {}\n", root.join("sandbox/.git/worktrees/wt").display()));
+        write("plain/.git/config", "[core]\n\tbare = false\n");
+        std::fs::create_dir_all(root.join("igo/lib/deep")).unwrap();
+        std::fs::create_dir_all(root.join("nogit")).unwrap();
+        let c = config(
+            "",
+            "[github-inspectiongo]\ntags = [\"igo-org\"]\nmatch = [\"InspectionGo\"]\n\
+             [github-havensandbox]\ntags = [\"havensandbox\"]\nmatch = [\"HavenSandbox\"]\n",
+        );
+        let call = |cwd: &str, cmd: &str| {
+            let input = json!({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": root.join(cwd)});
+            c.tags_for_call(&Request::new(EventKind::PreTool, "s", input))
+        };
+        let gh = "gh issue create -t x";
+        assert_eq!(call("igo/lib/deep", gh), (vec!["igo-org".to_string()], Some("InspectionGo/home_binder_ex".to_string())));
+        assert_eq!(call("sandbox", gh).0, ["havensandbox"]);
+        assert_eq!(call("wt", gh).0, ["havensandbox"], "a worktree reads the shared config");
+        assert!(call("plain", gh).0.is_empty() && call("plain", gh).1.is_none(), "no origin");
+        assert!(call("nogit", gh).0.is_empty(), "no checkout");
+        assert_eq!(call("nogit", "gh issue create -R InspectionGo/home_binder_ex").0, ["igo-org"], "explicit -R");
+        assert_eq!(call("sandbox", "gh issue create -R InspectionGo/home_binder_ex").0, ["igo-org", "havensandbox"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -38,7 +38,43 @@ guardrails = "strict"
 budget_usd_per_day = 20
 ```
 
-Today plugins, switches, policy files and plugin config take effect. Dials, targets, overrides and aliases are read and shown, but nothing acts on them yet.
+Today plugins, switches, policy files and plugin config take effect, and targets tag calls (for [approval modes](approvals.md) and for rules scoped with `tags`, below). Dials, overrides and aliases are read and shown, but nothing acts on them yet.
+
+### Policy rule fields
+
+A policy file is `{"rules": [...]}`; each rule is one object (schema: [`proto/schema/policy.schema.json`](../../proto/schema/policy.schema.json)).
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Unique across every layer. A lower layer cannot reuse one |
+| `event` | `pre_tool` (default) or `prompt` |
+| `tool` | Regex on the tool name, such as `^Bash$` |
+| `field` | The tool-input field `pattern` is matched against (`command`, `file_path`...), or `argv`: one line per simple command of a shell line, wrappers skipped, so `^gh issue create` matches the program that runs, not text that mentions it. Absent: the whole input |
+| `pattern` | Regex. Absent: every call that the event and tool match |
+| `decision` | Always `deny`. Policy only tightens |
+| `grant` | A grant the operator may issue. The rule then asks instead of refusing |
+| `reason`, `fix` | What the agent is told |
+| `tags` | Applies only to a call whose targets carry one of these tags. Absent: every call |
+| `switch` | Core rules only |
+
+A call's tags are those of the `[targets.*]` it names (by name or `match`, as whole words), plus
+those of the `owner/repo` of the git `origin` remote around its working directory. rita reads that
+from the checkout's git config, with no git process and no network, and keeps it for the life of
+the daemon. So with
+
+```toml
+[targets.github-inspectiongo]
+tags = ["igo-org"]
+match = ["InspectionGo"]
+```
+
+and a rule with `"tags": ["igo-org"]`, `gh issue create` is refused in an `InspectionGo/home_binder_ex`
+checkout, and anywhere with `-R InspectionGo/...`. In a HavenSandbox checkout the rule does not
+apply: no deny, no ask, and no warning under `enforcement = "shadow"`. A call that names another
+repository than its checkout carries the tags of both, so it is refused if either one is in scope.
+The working directory is the agent's (Claude Code's `cwd`). A `cd elsewhere && ...` inside the
+command is not followed. Adding `tags` to a rule narrows where it applies, so it is a change that
+waits for `rita policy approve` like any other loosening.
 
 `rita profile list` shows the profiles rita can find. `rita profile show` prints the resolved result and exits with an error if the profile does not load.
 

@@ -981,3 +981,60 @@ fn a_broken_file_leaves_the_last_good_policy_in_force() {
     assert_eq!(e.handle(bash("wget x")).decision, "deny");
     assert!(e.inspect()["held"].is_null());
 }
+
+/// Tags by working directory, as the binary's asker resolves them from the git remote.
+struct DirTags;
+
+impl rita_core::Asker for DirTags {
+    fn ask(&self, _: &Engine, _: &Request, _: &str, _: &str, _: &str, _: bool) -> rita_core::Answer {
+        rita_core::Answer::Ask { how: None, approval: Value::Null }
+    }
+
+    fn tags(&self, _: &Engine, req: &Request) -> Vec<String> {
+        match req.cwd() {
+            "/work/igo" => vec!["igo-org".into()],
+            "/work/sandbox" => vec!["havensandbox".into()],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// Seeded red: a rule scoped by `tags` applies only to a call that carries one of them; in any other
+/// call it is no deny, no ask and, under warn-only, no warning.
+#[test]
+fn a_tag_scoped_rule_applies_only_where_its_tags_are() {
+    let f = Fixture::new();
+    f.write(
+        "profiles/test/policy/tickets.json",
+        r#"{"rules": [{"id": "no-gh-issue", "tool": "^Bash$", "field": "argv", "pattern": "^gh issue create\\b",
+            "decision": "deny", "grant": "github-issue", "reason": "Tickets live in Airtable.", "tags": ["igo-org"]}]}"#,
+    );
+    let body = "[policy]\nfiles = [\"policy/tickets.json\"]\n";
+    let at = |cwd: &str| {
+        let mut r = bash("gh issue create -t x");
+        r.input["cwd"] = json!(cwd);
+        r
+    };
+    for shadow in [false, true] {
+        f.profile(&if shadow { format!("[switches]\nenforcement = \"shadow\"\n{body}") } else { body.to_string() });
+        let mut e = f.engine(vec![], Some("test"));
+        e.asker = Some(Box::new(DirTags));
+        let igo = e.handle(at("/work/igo"));
+        let warned = |o: &Outcome| o.context.iter().any(|c| c.contains("no-gh-issue"));
+        if shadow {
+            assert!(igo.decision == "allow" && warned(&igo), "{igo:?}");
+        } else {
+            assert_eq!(igo.decision, "ask");
+        }
+        for elsewhere in ["/work/sandbox", "/tmp"] {
+            let o = e.handle(at(elsewhere));
+            assert_eq!(o.decision, "allow", "{elsewhere}");
+            assert!(!warned(&o), "{elsewhere}: a rule that does not apply warns about nothing: {:?}", o.context);
+        }
+        let shadowed = audit(&e).iter().filter(|r| r.body.decision == "shadow_deny").count();
+        assert_eq!(shadowed, usize::from(shadow), "only the igo call is recorded");
+    }
+    // With no asker to resolve tags, a scoped rule applies nowhere.
+    let e = f.engine(vec![], Some("test"));
+    assert_eq!(e.handle(at("/work/igo")).decision, "allow");
+}

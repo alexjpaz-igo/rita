@@ -38,6 +38,10 @@ pub struct Options {
 pub trait Asker: Send + Sync {
     /// The answer for `rule` (which names `grant`, for `reason`) when no grant is active.
     fn ask(&self, engine: &Engine, req: &Request, rule: &str, grant: &str, reason: &str, dry: bool) -> Answer;
+    /// The tags of the targets `req` acts on, for rules scoped with `tags`. None known: such rules do not apply.
+    fn tags(&self, _engine: &Engine, _req: &Request) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 pub enum Answer {
@@ -646,7 +650,16 @@ impl Engine {
             }
         }
 
+        let tags = std::cell::OnceCell::new();
+        let tags = || tags.get_or_init(|| self.asker.as_ref().map(|a| a.tags(self, &req)).unwrap_or_default());
         for rule in l.policy.evaluate(&req) {
+            // A rule scoped by tags does not apply to a call that carries none of them: no deny, ask or warning.
+            if !rule.tags.is_empty() && !rule.tags.iter().any(|t| tags().contains(t)) {
+                note(
+                    json!({"step": "policy", "rule": rule.id, "matched": false, "tags": rule.tags, "call_tags": tags()}),
+                );
+                continue;
+            }
             note(json!({"step": "policy", "layer": rule.layer.as_str(), "source": rule.source, "rule": rule.id,
                         "grant": rule.grant, "matched": true}));
             acc.cands.push(Candidate {

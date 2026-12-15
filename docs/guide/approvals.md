@@ -111,6 +111,12 @@ headless = "token"
 default = "token"
 ```
 
+A call's tags are those of the targets it names, plus those of the repository it runs in (the
+`owner/repo` of its checkout's git `origin`; see
+[policy rule fields](profiles-and-branches.md#policy-rule-fields)). So `[approvals.tags]
+havensandbox = ...` covers a `git push` in a HavenSandbox checkout even when the command names no
+repository. `rita inspect --explain <seq>` shows the tags and the repo an ask carried.
+
 The most specific setting wins: a rule, then a target tag, then the kind of agent, then the
 default. For the same setting the operator's own file beats the profile. If several tagged targets
 are named, only the modes they all accept count. Nothing set means `token` (and `channel`, if a
