@@ -27,6 +27,7 @@
 
 pub mod shell;
 mod stdio;
+pub mod view;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

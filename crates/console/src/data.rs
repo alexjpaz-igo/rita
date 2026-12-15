@@ -470,7 +470,70 @@ impl PolicyState {
     }
 }
 
+/// A page an `app` plugin adds to the navigation, served at `/x/<plugin>/<path>`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AppPage {
+    pub path: String,
+    pub label: String,
+    pub order: u32,
+}
+
+/// A link to an app the module runs itself: shown in the navigation, never framed or proxied.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AppLink {
+    pub url: String,
+    pub label: String,
+}
+
+/// One action an `app` plugin declares, as far as the console needs to know it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AppAction {
+    pub name: String,
+    /// `operator = true`: may be posted from a page, with the operator session.
+    pub operator: bool,
+    /// Asked before the action is posted.
+    pub confirm: Option<String>,
+}
+
+/// A loaded plugin of kind `app`: what it adds to the console.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct App {
+    pub plugin: String,
+    pub pages: Vec<AppPage>,
+    pub links: Vec<AppLink>,
+    pub actions: Vec<AppAction>,
+}
+
+impl App {
+    pub fn action(&self, name: &str) -> Option<&AppAction> {
+        self.actions.iter().find(|a| a.name == name)
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "plugin": self.plugin,
+            "pages": self.pages.iter().map(|p| json!({"path": p.path, "label": p.label, "order": p.order,
+                                                       "href": format!("/x/{}/{}", self.plugin, p.path)})).collect::<Vec<_>>(),
+            "links": self.links.iter().map(|l| json!({"url": l.url, "label": l.label})).collect::<Vec<_>>(),
+            "actions": self.actions.iter().map(|a| json!({"name": a.name, "operator": a.operator, "confirm": a.confirm})).collect::<Vec<_>>(),
+        })
+    }
+}
+
 pub trait ConsoleData: Send + Sync {
+    /// Plugins of kind `app`: their pages, links and actions. A backend with none says so by default.
+    fn apps(&self) -> Result<Vec<App>, String> {
+        Ok(Vec::new())
+    }
+    /// Run an `app` plugin's action and return the engine's answer (`ok`, `result` or `error`,
+    /// `decision`, `audit_seq`). The backend audits it like any invoke (event `invoke`, tool
+    /// `<plugin>.<action>`). With `operator`, the console has checked the operator session and the
+    /// action's `operator = true`: the backend runs it as an operator post, which adds
+    /// `{"operator": {"login": ...}}` to the args and records the poster. The operator token is
+    /// never part of `args`.
+    fn invoke_app(&self, plugin: &str, action: &str, _args: Value, _operator: Option<&str>) -> Result<Value, String> {
+        Err(format!("this backend runs no app plugins, so {plugin}.{action} did not run"))
+    }
     /// The pending policy change, if any. A backend without one says so by default.
     fn policy(&self) -> Result<PolicyState, String> {
         Ok(PolicyState::default())
@@ -533,6 +596,9 @@ struct Inner {
     /// The config change that waits in `policy`: `(plugin, key, value)`.
     held_config: Option<(String, String, String)>,
     evals: Evals,
+    apps: Vec<App>,
+    /// `(plugin, action)` to the result the action returns.
+    app_results: Vec<((String, String), Value)>,
     down: bool,
 }
 
@@ -601,12 +667,52 @@ impl MemoryData {
     }
 
     /// Every announced decision, oldest first.
+    pub fn set_apps(&self, apps: Vec<App>) {
+        self.inner.lock().unwrap().apps = apps;
+    }
+
+    /// What `plugin.action` returns when invoked (a view, a redirect, or anything a test needs).
+    pub fn set_app_result(&self, plugin: &str, action: &str, result: Value) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.app_results.retain(|(k, _)| k != &(plugin.to_string(), action.to_string()));
+        inner.app_results.push(((plugin.into(), action.into()), result));
+    }
+
     pub fn events(&self) -> Vec<Value> {
         self.inner.lock().unwrap().events.clone()
     }
 }
 
 impl ConsoleData for MemoryData {
+    fn apps(&self) -> Result<Vec<App>, String> {
+        self.with(|i| i.apps.clone())
+    }
+
+    /// As the engine does it: an `operator = true` action only as an operator post, `args.operator`
+    /// set here and nowhere else, and every run recorded in `events()` the way the audit row would be.
+    fn invoke_app(&self, plugin: &str, action: &str, mut args: Value, operator: Option<&str>) -> Result<Value, String> {
+        self.with(|i| {
+            let refuse = |m: &str| json!({"ok": false, "error": {"code": "capability_denied", "message": m}});
+            let Some(app) = i.apps.iter().find(|a| a.plugin == plugin) else {
+                return json!({"ok": false, "error": {"code": "not_enabled", "message": format!("no app plugin {plugin}")}});
+            };
+            let Some(act) = app.action(action) else { return refuse("the action is not declared") };
+            if act.operator != operator.is_some() || (operator.is_none() && args.get("operator").is_some()) {
+                return refuse("operator actions run only as an operator post, and only the core sets args.operator");
+            }
+            if let (Some(login), Some(obj)) = (operator, args.as_object_mut()) {
+                obj.insert("operator".into(), json!({"login": login}));
+            }
+            let seq = i.events.len() as u64 + 1;
+            i.events.push(json!({"event": "invoke", "tool": format!("{plugin}.{action}"), "args": args,
+                                 "posted_by": operator.map(|_| "operator")}));
+            match i.app_results.iter().find(|(k, _)| k.0 == plugin && k.1 == action) {
+                Some((_, result)) => json!({"ok": true, "result": result, "decision": "allow", "audit_seq": seq}),
+                None => json!({"ok": false, "audit_seq": seq, "error": {"code": "plugin_failed", "message": format!("{plugin}.{action} returned nothing")}}),
+            }
+        })
+    }
+
     fn policy(&self) -> Result<PolicyState, String> {
         self.with(|i| i.policy.clone())
     }
@@ -976,6 +1082,7 @@ pub fn demo(now_ms: i64) -> MemoryData {
         measured_context_tokens: Some(380),
         ..Default::default()
     }]);
+    demo_app(&data);
     data
 }
 
@@ -1009,5 +1116,51 @@ pub fn demo_config() -> ConfigView {
             e("notify", "webhook_token", "handle:notify-hook", "string", "team"),
         ],
         missing: None,
+    }
+}
+
+/// An `app` plugin for the demo: a page with a table of sessions and operator actions on each row.
+fn demo_app(data: &MemoryData) {
+    let action = |name: &str, operator: bool, confirm: Option<&str>| AppAction {
+        name: name.into(),
+        operator,
+        confirm: confirm.map(str::to_string),
+    };
+    data.set_apps(vec![App {
+        plugin: "demo-sessions".into(),
+        pages: vec![AppPage { path: "sessions".into(), label: "Sessions".into(), order: 60 }],
+        links: vec![AppLink { url: "https://tracker.example".into(), label: "Tracker".into() }],
+        actions: vec![
+            action("page", false, None),
+            action("restart", true, Some("Restart this session?")),
+            action("stop", true, None),
+            action("spawn", true, None),
+        ],
+    }]);
+    let row = |name: &str, state: &str, repo: &str, id: &str| {
+        json!({"cells": [name, {"status": state}, repo],
+               "actions": [{"label": "Restart", "action": "restart", "args": {"id": id}},
+                           {"label": "Stop", "action": "stop", "args": {"id": id}, "style": "stop"}]})
+    };
+    data.set_app_result(
+        "demo-sessions",
+        "page",
+        json!({"v": 1, "title": "Sessions", "refresh_s": 30, "blocks": [
+            {"type": "notice", "level": "info", "text": "2 sessions on this machine (synthetic data for the demo)"},
+            {"type": "table", "columns": ["Name", "State", "Repo"],
+             "rows": [row("scratch", "running", "example/app", "1a2b"), row("docs", "idle", "example/docs", "3c4d")]},
+            {"type": "heading", "text": "Start a session"},
+            {"type": "form", "action": "spawn", "submit": "Start",
+             "fields": [{"name": "name", "label": "Name", "kind": "text", "required": true},
+                        {"name": "repo", "label": "Repository", "kind": "select", "options": ["example/app", "example/docs"]}]},
+            {"type": "link", "text": "Open the tracker", "url": "https://tracker.example"},
+        ]}),
+    );
+    for action in ["restart", "stop", "spawn"] {
+        data.set_app_result(
+            "demo-sessions",
+            action,
+            json!({"redirect": "/x/demo-sessions/sessions", "notice": format!("{action}: done (demo, nothing ran)")}),
+        );
     }
 }

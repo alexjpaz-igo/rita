@@ -1,0 +1,153 @@
+{
+  "v": 1,
+  "title": "Every block",
+  "blocks": [
+    {
+      "type": "heading",
+      "text": "Heading"
+    },
+    {
+      "type": "heading",
+      "text": "Smaller",
+      "level": 3
+    },
+    {
+      "type": "text",
+      "text": "Plain text\nwith a line break"
+    },
+    {
+      "type": "kv",
+      "items": [
+        {
+          "key": "State",
+          "value": {
+            "status": "running",
+            "tone": "ok"
+          }
+        },
+        {
+          "key": "Count",
+          "value": 3
+        },
+        {
+          "key": "Docs",
+          "value": {
+            "link": "https://docs.example",
+            "text": "docs"
+          }
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "columns": [
+        "A",
+        "B"
+      ],
+      "empty": "None",
+      "rows": [
+        [
+          "one",
+          {
+            "status": "idle"
+          }
+        ],
+        {
+          "cells": [
+            {
+              "link": "/x/demo/detail",
+              "text": "two"
+            },
+            null
+          ]
+        }
+      ]
+    },
+    {
+      "type": "list",
+      "items": [
+        "first",
+        {
+          "status": "warn",
+          "tone": "warn"
+        },
+        {
+          "link": "/grants",
+          "text": "grants"
+        }
+      ]
+    },
+    {
+      "type": "form",
+      "action": "save",
+      "fields": [
+        {
+          "name": "title",
+          "kind": "text",
+          "placeholder": "A title"
+        },
+        {
+          "name": "notes",
+          "kind": "textarea",
+          "value": "x"
+        },
+        {
+          "name": "count",
+          "kind": "number",
+          "value": 2
+        },
+        {
+          "name": "mode",
+          "kind": "select",
+          "options": [
+            "a",
+            {
+              "value": "b",
+              "label": "Bee"
+            }
+          ],
+          "value": "b"
+        },
+        {
+          "name": "on",
+          "kind": "toggle",
+          "value": true
+        },
+        {
+          "name": "id",
+          "kind": "hidden",
+          "value": "7"
+        }
+      ]
+    },
+    {
+      "type": "button",
+      "label": "Stop",
+      "action": "stop",
+      "args": {
+        "id": "7",
+        "force": false
+      },
+      "style": "stop"
+    },
+    {
+      "type": "link",
+      "url": "https://tracker.example",
+      "text": "Tracker"
+    },
+    {
+      "type": "notice",
+      "level": "warn",
+      "text": "careful"
+    },
+    {
+      "type": "notice",
+      "level": "error",
+      "text": "broken"
+    },
+    {
+      "type": "code",
+      "text": "$ rita status"
+    }
+  ]
+}

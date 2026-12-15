@@ -111,6 +111,53 @@ result is returned. An action with `grant = "<name>"` runs only while that grant
 otherwise the core opens a grant request and answers `{"ok": false, "decision": "ask", ...}`.
 External plugins get a fresh process per invoke, bounded by the action's `deadline_ms`.
 
+An action marked `operator = true` (kind `app` only) runs only when the operator posts it from the
+console: the console checks the operator session, the daemon checks the operator token, and the core
+adds `"operator": {"login": "<who signed in>"}` to the args and records `posted_by: operator` on the
+audit row. Any other caller is refused (`capability_denied`), and so is a plain invoke of an `app` plugin whose
+args carry an `operator` key: an app plugin can trust `args.operator`.
+
+### Views (console pages)
+
+An `app` plugin's `page` action is invoked with `{"path": "<page path>", "query": {...}, "caller":
+{"class": "local"|"tailnet", "login": "..."}}` and returns a **view**; an operator action returns a
+view or a redirect. Schema: `schema/view.schema.json`; cases: `conformance/views/` (`ok-*.json` must
+pass, `bad-*.json` must fail; checked by `run.py --schemas` and rendered by the console's tests).
+
+```json
+{"v": 1, "title": "Sessions", "refresh_s": 15,
+ "blocks": [
+   {"type": "notice", "level": "info", "text": "3 sessions on this machine"},
+   {"type": "table", "columns": ["Name", "State", "Repo"],
+    "rows": [{"cells": ["scratch", {"status": "running"}, "rita"],
+              "actions": [{"label": "Restart", "action": "restart", "args": {"id": "1a2b"}}]}]},
+   {"type": "form", "action": "spawn", "submit": "Start",
+    "fields": [{"name": "name", "label": "Name", "kind": "text", "required": true}]}
+ ]}
+{"redirect": "/x/sessions/sessions", "notice": "Restarted scratch"}
+```
+
+| Block | Fields |
+| --- | --- |
+| `heading` | `text`, `level` (2 or 3) |
+| `text` | `text`: plain text, line breaks kept |
+| `code` | `text`, preformatted |
+| `notice` | `text`, `level`: `info`, `warn`, `error` |
+| `link` | `url`: http(s) with a host, or a console path starting with one `/`; `text` |
+| `kv` | `items`: `[{"key", "value": <cell>}]` |
+| `list` | `items`: `[<cell>]` |
+| `table` | `columns`: `[string]`; `rows`: `[[<cell>]]` or `[{"cells": [...], "actions": [<action>]}]`; `empty` |
+| `button` | `label`, `action`, `args` (scalars), `style` (`go`, `stop`) |
+| `form` | `action`, `submit`, `fields`: `[{"name", "kind", "label", "required", "value", "options", "placeholder"}]`; kinds `text`, `textarea`, `number`, `select` (options: values or `{"value", "label"}`), `toggle`, `hidden` |
+
+A cell is a scalar (shown as text), `{"status": "<word>", "tone": "ok"|"warn"|"bad"|"info"}` (a badge)
+or `{"link": "<url>", "text": "..."}`. A row action is `{"label", "action", "args", "style"}`. Forms and
+buttons post only to the plugin's own `operator = true` actions; names (actions, fields, args) are
+`[A-Za-z0-9_-]`, never `_...` or `operator`. Posted values arrive as strings (`"true"`/`"false"` for
+a toggle). Every string is text: the console escapes it, and a link to anything but http(s) or a
+console path is shown as inert text. Unknown block types are shown as "unsupported block" and
+logged, never rendered raw. `refresh_s` (5 to 3600; clamped) reloads the page without script.
+
 ### api callbacks
 
 While it answers a request, a plugin may call back into the core on the same pipes. Plugins never

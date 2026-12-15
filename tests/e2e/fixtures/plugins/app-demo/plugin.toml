@@ -1,0 +1,39 @@
+[plugin]
+name = "app-demo"
+version = "0.1.0"
+description = "Test fixture: an app plugin with a console page and operator actions"
+kinds = ["app"]
+protocol = 1
+
+[run]
+tier = "on_demand"
+command = ["python3", "main.py"]
+
+[capabilities]
+events = []
+store = true
+
+[cost]
+context_tokens = 0
+model_calls = "none"
+
+[console]
+nav = [{ path = "sessions", label = "Sessions", order = 60 }]
+links = [{ url = "https://tracker.example", label = "Tracker" }]
+
+[actions.page]
+description = "The Sessions page: a table of sessions with Restart and Stop"
+deadline_ms = 3000
+
+[actions.restart]
+description = "Restart one session (records it; nothing is restarted)"
+operator = true
+confirm = "Restart this session?"
+deadline_ms = 10000
+
+[actions.stop]
+description = "Stop one session (records it; nothing is stopped)"
+operator = true
+
+[actions.peek]
+description = "A read action that is not marked operator, so a page cannot post it"

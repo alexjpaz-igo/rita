@@ -122,12 +122,20 @@ fn handle(op: &str, request: &Value, engine: &Engine, tracker: &Tracker, agents:
             engine.reload_if_changed();
             json!({"ok": true, "inspect": engine.inspect()})
         }
-        "invoke" => json!({"ok": true, "invoke": engine.invoke(
-            request["plugin"].as_str().unwrap_or_default(),
-            request["action"].as_str().unwrap_or_default(),
-            request["args"].clone(),
-            request["session"].as_str().unwrap_or_default(),
-        )}),
+        "invoke" => {
+            let (plugin, action) =
+                (request["plugin"].as_str().unwrap_or_default(), request["action"].as_str().unwrap_or_default());
+            let (args, session) = (request["args"].clone(), request["session"].as_str().unwrap_or_default());
+            match request.get("operator") {
+                None => json!({"ok": true, "invoke": engine.invoke(plugin, action, args, session)}),
+                // An operator post from the console: it carries the operator token, as every write does.
+                Some(op) => match rita_core::operator::verify(request["token"].as_str()) {
+                    Ok(()) => json!({"ok": true, "invoke": engine.invoke_operator(
+                        plugin, action, args, session, op["login"].as_str().unwrap_or("operator"))}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                },
+            }
+        }
         "policy" => match crate::commands::policy::decide_request(&*engine.store, request) {
             Ok(v) => {
                 engine.reload();

@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "blocks": [
+    {
+      "type": "text",
+      "html": "<script>alert(1)</script>"
+    }
+  ]
+}

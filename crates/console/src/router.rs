@@ -92,6 +92,9 @@ pub fn unavailable(e: String) -> Refused {
 }
 
 fn active_page(req: &Request) -> &'static str {
+    if req.path.starts_with("/x/") {
+        return "";
+    }
     pages::NAV.iter().map(|(href, _)| *href).find(|href| req.path.starts_with(href)).unwrap_or("/activity")
 }
 
@@ -109,6 +112,9 @@ fn chrome(st: &State, req: &Request, caller: Option<&Caller>) -> Chrome {
         refresh: None,
         // Every page links the policy change that waits. A store that does not answer shows none.
         policy_change: st.data.policy().ok().and_then(|p| p.change).filter(|c| c.status == "pending").map(|c| c.id),
+        // Only for a caller who passed the checks: a refused one learns nothing about the apps.
+        apps: if caller.is_some() { crate::apps::nav(st) } else { Vec::new() },
+        app_active: if req.path.starts_with("/x/") { req.path.clone() } else { String::new() },
     }
 }
 

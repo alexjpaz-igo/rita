@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "blocks": [
+    {
+      "type": "link",
+      "url": "//evil.example",
+      "text": "x"
+    }
+  ]
+}

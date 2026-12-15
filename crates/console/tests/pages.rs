@@ -37,9 +37,13 @@ fn each_page_renders_with_the_shared_frame() {
         assert!(b.contains("@media (prefers-color-scheme:dark)"), "{path}");
         // No script, no outside resource.
         let lower = b.to_ascii_lowercase();
-        for banned in ["<script", "javascript:", " onclick", " onload", "src=\"http", "href=\"http", "@import", "url("]
-        {
+        for banned in ["<script", "javascript:", " onclick", " onload", "src=\"http", "@import", "url("] {
             assert!(!lower.contains(banned), "{path} contains {banned}");
+        }
+        // The only links out are the ones app plugins declare, and they carry no referrer or opener.
+        for (i, _) in lower.match_indices("href=\"http") {
+            let tag = &lower[i..lower[i..].find('>').map_or(lower.len(), |e| i + e)];
+            assert!(tag.contains("rel=\"noopener noreferrer\""), "{path}: {tag}");
         }
         for (href, label) in rita_console::pages::NAV {
             assert!(b.contains(&format!("<a href=\"{href}\"")) && b.contains(label), "{path} nav {href}");

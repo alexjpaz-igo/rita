@@ -9,7 +9,7 @@
 use crate::app;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use rita_console::data::{
-    secret_like, ActivityQuery, ActivityRecord, ConfigEntry, ConfigView, ConsoleData, Dial, EvalRun, EvalScenario, EvalSuite, Evals, Grant, GrantEvent, ImproveStep,
+    secret_like, ActivityQuery, ActivityRecord, App, AppAction, AppLink, AppPage, ConfigEntry, ConfigView, ConsoleData, Dial, EvalRun, EvalScenario, EvalSuite, Evals, Grant, GrantEvent, ImproveStep,
     PluginRow, PolicyChange, PolicyState, ResourceRow, RuleRow, SpendRow, Usage,
 };
 use rita_core::{operator, receipts::Signer, util, Engine, Home};
@@ -105,7 +105,7 @@ pub fn run(m: &ArgMatches) -> i32 {
 /// This instance's data for a console: the store, and the engine's report through the daemon.
 pub fn store_data(home: Home) -> Result<Arc<dyn ConsoleData>, String> {
     let store = app::open_store(&home)?;
-    Ok(Arc::new(StoreData { home, store, engine: Mutex::new(None) }))
+    Ok(Arc::new(StoreData::new(home, store)))
 }
 
 /// `rita console link`: the operator's terminal only, and the operator token, as for `rita grant
@@ -149,7 +149,16 @@ struct StoreData {
     store: Arc<dyn Store>,
     /// Used for `inspect` only when no daemon answers.
     engine: Mutex<Option<Engine>>,
+    /// Runs app plugins' actions when no daemon answers (external plugins included).
+    runner: Mutex<Option<Engine>>,
+    /// The app plugins, read from `inspect` at most every `APPS_TTL` (every page shows them in the navigation).
+    apps: Mutex<Option<(std::time::Instant, Vec<App>)>>,
 }
+
+const APPS_TTL: Duration = Duration::from_secs(10);
+
+/// What the console asks an app plugin with: one session name for every console invoke.
+const CONSOLE_SESSION: &str = "console";
 
 fn s(v: &Value) -> String {
     v.as_str().map(str::to_string).unwrap_or_default()
@@ -196,6 +205,10 @@ fn to_store(g: &Grant) -> rita_store::Grant {
 }
 
 impl StoreData {
+    fn new(home: Home, store: Arc<dyn Store>) -> StoreData {
+        StoreData { home, store, engine: Mutex::new(None), runner: Mutex::new(None), apps: Mutex::new(None) }
+    }
+
     /// The engine's report: the daemon's when it answers, else from an engine in this process
     /// (external plugins then show as not loaded, as `rita inspect` does).
     fn inspect(&self) -> Result<Value, String> {
@@ -478,7 +491,87 @@ fn step(d: &Value) -> ImproveStep {
     }
 }
 
+/// The app plugins in an `inspect` report: kind `app`, with their console pages, links and actions.
+fn apps_of(report: &Value) -> Vec<App> {
+    report["plugins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| strings(&p["kinds"]).iter().any(|k| k == "app"))
+        .map(|p| App {
+            plugin: s(&p["name"]),
+            pages: p["console"]["nav"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|n| AppPage { path: s(&n["path"]), label: s(&n["label"]), order: n["order"].as_u64().unwrap_or(100) as u32 })
+                .collect(),
+            links: p["console"]["links"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|l| AppLink { url: s(&l["url"]), label: s(&l["label"]) })
+                .collect(),
+            actions: p["actions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| AppAction { name: s(&a["name"]), operator: a["operator"] == true, confirm: a["confirm"].as_str().map(str::to_string) })
+                .collect(),
+        })
+        .collect()
+}
+
 impl ConsoleData for StoreData {
+    fn apps(&self) -> Result<Vec<App>, String> {
+        let mut cache = self.apps.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((_, apps)) = cache.as_ref().filter(|(at, _)| at.elapsed() < APPS_TTL) {
+            return Ok(apps.clone());
+        }
+        let apps = apps_of(&self.inspect()?);
+        *cache = Some((std::time::Instant::now(), apps.clone()));
+        Ok(apps)
+    }
+
+    /// Through the engine's invoke, the daemon's when it answers: audited (event `invoke`, tool
+    /// `<plugin>.<action>`), with grants and deadlines applied. An operator post carries the operator
+    /// token to the daemon, which checks it before it runs the action as the operator's; the token
+    /// goes no further than that check, and never into the plugin's args.
+    fn invoke_app(&self, plugin: &str, action: &str, args: Value, operator: Option<&str>) -> Result<Value, String> {
+        let mut request = json!({"op": "invoke", "plugin": plugin, "action": action, "args": args, "session": CONSOLE_SESSION});
+        let token = match operator {
+            Some(login) => {
+                let token = operator::load_or_create()?;
+                request["operator"] = json!({"login": login});
+                request["token"] = json!(token);
+                Some(token)
+            }
+            None => None,
+        };
+        if let Some(reply) = app::ask_daemon(&self.home, &request, Duration::from_secs(3600)) {
+            return if reply["ok"] == true {
+                Ok(reply["invoke"].clone())
+            } else {
+                Err(reply["error"].as_str().unwrap_or("the daemon refused the invoke").to_string())
+            };
+        }
+        let mut slot = self.runner.lock().unwrap_or_else(|p| p.into_inner());
+        if slot.is_none() {
+            *slot = Some(app::engine(self.home.clone(), true, "console")?);
+        }
+        let engine = slot.as_ref().expect("just set");
+        engine.reload_if_changed();
+        let out = match (operator, token) {
+            (Some(login), Some(token)) => {
+                operator::verify(Some(&token))?;
+                engine.invoke_operator(plugin, action, request["args"].take(), CONSOLE_SESSION, login)
+            }
+            _ => engine.invoke(plugin, action, request["args"].take(), CONSOLE_SESSION),
+        };
+        engine.flush();
+        Ok(out)
+    }
+
     fn activity(&self, q: &ActivityQuery) -> Result<Vec<ActivityRecord>, String> {
         let query = AuditQuery {
             after_seq: q.after_seq,
@@ -984,7 +1077,7 @@ mod tests {
             home.root = Some(dir.join("root"));
         }
         let store = app::open_store(&home).unwrap();
-        Some((StoreData { home, store, engine: Mutex::new(None) }, dir))
+        Some((StoreData::new(home, store), dir))
     }
 
     fn file(dir: &Path) -> String {
@@ -1097,4 +1190,20 @@ mod tests {
         assert_eq!(inferred("inf"), toml::Value::String("inf".into()));
     }
 
+    #[test]
+    fn app_plugins_come_from_the_inspect_report() {
+        let report = json!({"plugins": [
+            {"name": "sessions", "kinds": ["app"], "console": {"nav": [{"path": "list", "label": "Sessions", "order": 60}],
+                                                                "links": [{"url": "https://t.example", "label": "T"}]},
+             "actions": [{"name": "page", "operator": false, "confirm": null}, {"name": "restart", "operator": true, "confirm": "Sure?"}]},
+            {"name": "gitguard", "kinds": ["guard"], "console": {"nav": [], "links": []}, "actions": []},
+        ]});
+        let apps = apps_of(&report);
+        assert_eq!(apps.len(), 1, "only kind app");
+        assert_eq!((apps[0].pages[0].path.as_str(), apps[0].pages[0].order), ("list", 60));
+        assert_eq!(apps[0].links[0].url, "https://t.example");
+        let restart = apps[0].action("restart").unwrap();
+        assert!(restart.operator && restart.confirm.as_deref() == Some("Sure?"));
+        assert!(!apps[0].action("page").unwrap().operator);
+    }
 }

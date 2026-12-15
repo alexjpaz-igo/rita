@@ -744,6 +744,46 @@ fn invoke_runs_declared_actions_with_grants_and_audit() {
     assert_eq!((done["ok"].as_bool(), done["decision"].as_str()), (Some(true), Some("granted")));
 }
 
+/// An `app` plugin's console actions: only an operator post runs an `operator = true` action, only
+/// the core sets `args.operator`, and the audit row says the operator posted it.
+#[test]
+fn operator_actions_run_only_when_the_operator_posts_them() {
+    let mut p = Handlers::new("apps");
+    p.action("page", |args, _| Ok(json!({"v": 1, "title": "Sessions", "blocks": [], "seen": args.clone()})));
+    p.action("restart", |args, _| {
+        Ok(json!({"redirect": "/x/apps/sessions", "notice": format!("{}", args["operator"]["login"])}))
+    });
+    let manifest = "[plugin]\nname = \"apps\"\nkinds = [\"app\"]\nprotocol = 1\n[run]\ntier = \"builtin\"\n\
+                    [console]\nnav = [{ path = \"sessions\", label = \"Sessions\" }]\n\
+                    [actions.page]\n[actions.restart]\noperator = true\nconfirm = \"Restart?\"\n";
+    let f = Fixture::new();
+    f.profile("[plugins]\nenable = [\"apps\"]\n[switches]\napps = \"enforce\"\n");
+    let e = f.engine(vec![Builtin { manifest, plugin: Arc::new(p) }], Some("test"));
+
+    let posted = e.invoke_operator("apps", "restart", json!({"id": "1a2b"}), "console", "alice");
+    assert_eq!(posted["result"]["notice"], "\"alice\"", "{posted}");
+    let row = audit(&e).pop().unwrap();
+    assert_eq!(
+        (row.body.event.as_str(), row.body.tool.as_str(), row.body.decision.as_str()),
+        ("invoke", "apps.restart", "allow")
+    );
+    let detail: serde_json::Value = serde_json::from_str(&row.body.detail).unwrap();
+    assert_eq!((detail["posted_by"].as_str(), detail["login"].as_str()), (Some("operator"), Some("alice")));
+
+    // Seeded red: the same action through the plain path (`rita plugin invoke`, an agent) is refused,
+    // the page action cannot be posted as the operator, and nobody but the core sets args.operator.
+    let before = audit(&e).len();
+    assert_eq!(e.invoke("apps", "restart", json!({"id": "1a2b"}), "s1")["error"]["code"], "capability_denied");
+    assert_eq!(e.invoke_operator("apps", "page", json!({}), "console", "alice")["error"]["code"], "capability_denied");
+    let forged = e.invoke("apps", "page", json!({"path": "sessions", "operator": {"login": "alice"}}), "s1");
+    assert!(forged["error"]["message"].as_str().unwrap().contains("args.operator"), "{forged}");
+    assert_eq!(audit(&e).len(), before, "a refused call runs nothing");
+    let read = e.invoke("apps", "page", json!({"path": "sessions"}), "s1");
+    assert_eq!(read["result"]["seen"], json!({"path": "sessions"}), "{read}");
+    assert_eq!(e.inspect()["plugins"][0]["console"]["nav"][0]["path"], "sessions");
+    assert_eq!(e.inspect()["plugins"][0]["actions"][1]["operator"], true);
+}
+
 #[test]
 fn the_operator_token_is_out_of_an_agents_reach() {
     let f = Fixture::new();

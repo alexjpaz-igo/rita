@@ -118,6 +118,12 @@ Declare `[actions.<name>]` in the manifest (with `grant = "..."` if the operator
 and a `deadline_ms`), handle it with `@rita.action` or `Plugin::invoke`, and call it with
 `rita plugin invoke <plugin> <action> --args '{...}'`. Calls are capability-checked and audited.
 
+A plugin of kind `app` may also declare `[console]` (`nav = [{path, label, order}]`, `links = [{url,
+label}]`) and mark actions `operator = true` (with an optional `confirm = "<question>"`): its
+`page` action returns a view the console renders at `/x/<plugin>/<path>`, and operator actions are
+posted from those pages by the operator only. See "Console pages" in `docs/guide/plugins.md` and
+"Views" in `proto/README.md`; build views with `rita.view` (Python) or `rita_sdk::view` (Rust).
+
 ## Rules for plugins
 
 - Deny-only: a plugin can add a denial, never lift one.

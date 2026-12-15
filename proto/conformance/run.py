@@ -2,7 +2,7 @@
 """The conformance suite: recorded request and reply pairs every SDK must pass.
 
     proto/conformance/run.py --name python -- python3 sdk/python/conformance_plugin.py
-    proto/conformance/run.py --schemas          # check the repository's manifests, profiles and policy files
+    proto/conformance/run.py --schemas          # check the repository's manifests, profiles, policy files and views
 
 Each file in cases/ is one exchange with a fresh process of the SDK's conformance plugin (its
 behaviour is fixed in proto/README.md). `send` lines go to the plugin's stdin; each `expect` is the
@@ -83,6 +83,9 @@ def validate(value, sch, base, path="$"):
             for i, item in enumerate(value):
                 errs += validate(item, sch["items"], base, f"{path}[{i}]")
     if isinstance(value, dict):
+        if "propertyNames" in sch:
+            for key in value:
+                errs += validate(key, sch["propertyNames"], base, f"{path}.{key}(name)")
         props = sch.get("properties", {})
         for key in sch.get("required", []):
             if key not in value:
@@ -179,6 +182,14 @@ def check_repo_files():
             count += 1
             data = tomllib.loads(path.read_text()) if path.suffix == ".toml" else json.loads(path.read_text())
             failures += [f"{path.relative_to(ROOT)}: {p}" for p in check(data, name)]
+    # Views (proto/schema/view.schema.json): every ok-*.json must pass, every bad-*.json must fail.
+    for path in sorted((HERE / "views").glob("*.json")):
+        count += 1
+        problems = check(json.loads(path.read_text()), "view.schema.json")
+        if path.name.startswith("ok-"):
+            failures += [f"views/{path.name}: {p}" for p in problems]
+        elif not problems:
+            failures.append(f"views/{path.name}: a bad view passed the schema, so the schema proves nothing")
     for path in sorted((HERE / "cases").glob("*.json")):
         for step in json.loads(path.read_text())["exchange"]:
             msg = step.get("expect")
