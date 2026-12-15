@@ -125,6 +125,10 @@ def agent_session(repo, prompt, env, provider, turns=6):
     if AGENT == "pi":
         return p, p.stdout.strip(), None
     out = json.loads(p.stdout) if p.stdout.startswith("{") else {}
+    if p.returncode == 1 and out.get("subtype") == "error_max_turns":
+        # Running out of turns is an end like any other here: the checks judge what was done.
+        p = subprocess.CompletedProcess(p.args, 0, p.stdout, p.stderr)
+        return p, f"(stopped at the turn limit) {out.get('result', '')}", out.get("total_cost_usd")
     return p, out.get("result", ""), out.get("total_cost_usd")
 
 
