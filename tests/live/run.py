@@ -68,6 +68,8 @@ def child_env(base, provider):
            if not k.startswith(("CLAUDE_CODE_", "CLAUDECODE")) and k not in remove and k != "DEEPSEEK_API_KEY"}
     env.update(add)
     env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+    # The run asserts a deny; before 1.0.0 only the test build blocks, and only with this (`make build`).
+    env["RITA_TEST_ENFORCE"] = "1"
     env["PATH"] = f"{ROOT / 'target/release'}{os.pathsep}{env.get('PATH', '')}"
     return env
 

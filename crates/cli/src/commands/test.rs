@@ -180,7 +180,7 @@ fn scenario(dir: &Path, name: &str, sc: &Value, home: &Home) -> Result<(), Strin
     std::env::set_var("RITA_PLUGIN_PATH", dir.parent().unwrap_or(dir));
     let scenario_home = Home { config: tmp.clone(), state: tmp.join("state"), root: home.root.clone() };
     let store = Arc::new(SqliteStore::open(&scenario_home.db()).map_err(|e| e.to_string())?);
-    let engine = Engine::new(scenario_home, store, app::builtins(), Options { profile: Some("scenario".into()), external: true, via: "test" });
+    let engine = Engine::new(scenario_home, store, app::builtins(), Options { profile: Some("scenario".into()), external: true, via: "test", never_block: false });
     let result = check(&engine, name, sc);
     engine.shutdown();
     let _ = std::fs::remove_dir_all(&tmp);

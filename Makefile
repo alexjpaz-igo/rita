@@ -22,6 +22,10 @@ E2E ?=
 
 .PHONY: setup build test e2e perf perf-trend perf-baseline perf-full-only lint fmt check quick conformance scaffold clean
 
+# The test suites' build: with RITA_TEST_ENFORCE=1 it blocks again before 1.0.0, so enforcement stays
+# tested. Releases are built without it (release.yml fails a binary that carries it).
+TEST_FEATURES := --features rita-cli/test-enforce
+
 setup: ## Check the toolchain. Nothing is installed system-wide and no service is started.
 	@command -v cargo >/dev/null || { echo "setup: cargo is missing. Fix: install stable Rust (https://rustup.rs)."; exit 1; }
 	@command -v cc >/dev/null || { echo "setup: no C toolchain (cc). Fix: Debian/Ubuntu \`sudo apt install build-essential\`, macOS \`xcode-select --install\` (CONTRIBUTING.md)."; exit 1; }
@@ -33,11 +37,11 @@ setup: ## Check the toolchain. Nothing is installed system-wide and no service i
 
 build: ## The release binary, the example plugin and the conformance example (fast locally; FULL=1 or CI: full).
 	@echo "build: $(BUILD) profile"
-	cargo build --release --locked --workspace
+	cargo build --release --locked --workspace $(TEST_FEATURES)
 	cargo build --release --locked -p rita-sdk --example conformance
 
 test: build conformance ## Unit and integration tests, both SDKs, every plugin's scenarios.
-	cargo test --release --locked --workspace
+	cargo test --release --locked --workspace $(TEST_FEATURES)
 	$(PY) -m unittest discover -s sdk/python/tests
 	$(RITA) test --all --no-cargo
 	$(PY) -m unittest discover -s deploy/tests
@@ -82,7 +86,7 @@ endif
 
 lint: ## Formatting, clippy with warnings as errors, Python syntax, the ratchets.
 	cargo fmt --all --check
-	cargo clippy --release --locked --workspace --all-targets -- -D warnings
+	cargo clippy --release --locked --workspace --all-targets $(TEST_FEATURES) -- -D warnings
 	$(PY) -m compileall -q sdk/python plugins tests tools proto deploy
 	$(PY) tools/ratchets.py --self-test
 	$(PY) tools/ratchets.py

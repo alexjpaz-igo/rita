@@ -11,6 +11,11 @@ publish.workspace = true
 name = "rita"
 path = "src/main.rs"
 
+[features]
+# For the test suites only: with RITA_TEST_ENFORCE=1 a pre-1.0.0 build blocks again, so enforcement
+# stays tested. Release builds never enable it (release.yml checks), so a release cannot block.
+test-enforce = []
+
 [dependencies]
 rita-core.workspace = true
 rita-sdk.workspace = true
