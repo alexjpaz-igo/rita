@@ -11,6 +11,7 @@
 //!
 //! Pages are server-rendered HTML with no script at all; `/api/v1/...` serves the same data as JSON.
 
+pub mod apps;
 pub mod bind;
 pub mod data;
 pub mod dials;
@@ -22,6 +23,7 @@ pub mod pages;
 pub mod router;
 pub mod tailnet;
 pub mod token;
+pub mod view;
 
 pub use bind::{classify_bind, BindClass, BindError};
 pub use data::{ConsoleData, MemoryData};

@@ -74,6 +74,9 @@ h2{font-size:1.1rem;margin:1.5rem 0 .5rem}
 .need{background:var(--warnbg);color:var(--warn)}
 .err{background:var(--badbg);color:var(--bad)}
 .dim{color:var(--dim)}
+.pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.field{display:flex;flex-direction:column;gap:.25rem;margin:0 0 .6rem}
+nav .group{padding:.45rem .2rem .45rem .7rem;color:var(--dim);font-size:.8rem;text-transform:uppercase}
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.875em;overflow-wrap:anywhere}
 .scroll{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:.6rem;margin:0 0 .75rem}
 table{border-collapse:collapse;width:100%}
@@ -87,7 +90,7 @@ background:var(--infobg);color:var(--info)}
 .chip.warn{background:var(--warnbg);color:var(--warn)}
 fieldset.row{border:0;padding:0;margin:0}
 form.row,fieldset.row{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.5rem 0 0}
-button,select,input{font:inherit;min-height:2.75rem;padding:.4rem .8rem;border-radius:.5rem;border:1px solid var(--line);
+button,select,input,textarea{font:inherit;min-height:2.75rem;padding:.4rem .8rem;border-radius:.5rem;border:1px solid var(--line);
 background:var(--card);color:var(--fg)}
 button{cursor:pointer;font-weight:600}
 button.go{background:var(--ok);color:var(--card);border-color:var(--ok)}
@@ -132,6 +135,18 @@ pub struct Chrome {
     pub refresh: Option<u32>,
     /// The id of the policy change that waits for the operator, linked from the header.
     pub policy_change: Option<String>,
+    /// The pages and links `app` plugins add, in menu order (`crate::apps::nav`).
+    pub apps: Vec<NavLink>,
+    /// The app page being shown, to mark it in the navigation.
+    pub app_active: String,
+}
+
+/// One entry an `app` plugin adds to the navigation: a console page, or a link out.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NavLink {
+    pub href: String,
+    pub label: String,
+    pub external: bool,
 }
 
 pub fn layout(c: &Chrome, title: &str, body: &str) -> String {
@@ -141,7 +156,8 @@ pub fn layout(c: &Chrome, title: &str, body: &str) -> String {
             let cur = if *href == c.active { " aria-current=\"page\"" } else { "" };
             format!("<a href=\"{href}\"{cur}>{label}</a>")
         })
-        .collect();
+        .collect::<String>()
+        + &app_nav(c);
     let refresh = c.refresh.map(|s| format!("<meta http-equiv=\"refresh\" content=\"{s}\">")).unwrap_or_default();
     let session = if c.signed_in {
         "<span class=\"chip ok\">operator</span><form method=\"post\" action=\"/logout\"><button class=\"link\">Sign out</button></form>"
@@ -165,6 +181,23 @@ pub fn layout(c: &Chrome, title: &str, body: &str) -> String {
         title = esc(title),
         who = esc(&c.who),
     )
+}
+
+/// The "Apps" group of the navigation: pages first, then links out (never framed, no referrer).
+fn app_nav(c: &Chrome) -> String {
+    if c.apps.is_empty() {
+        return String::new();
+    }
+    let links: String = c
+        .apps
+        .iter()
+        .map(|l| {
+            let cur = if !l.external && l.href == c.app_active { " aria-current=\"page\"" } else { "" };
+            let rel = if l.external { " rel=\"noopener noreferrer\"" } else { "" };
+            format!("<a href=\"{}\"{cur}{rel}>{}</a>", esc(&l.href), esc(&l.label))
+        })
+        .collect();
+    format!("<span class=\"group\">Apps</span>{links}")
 }
 
 /// A table whose cells are already HTML. Each cell carries its column name so the narrow layout can label it.

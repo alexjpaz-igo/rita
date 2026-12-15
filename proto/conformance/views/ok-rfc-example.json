@@ -1,0 +1,51 @@
+{
+  "v": 1,
+  "title": "Sessions",
+  "refresh_s": 15,
+  "blocks": [
+    {
+      "type": "notice",
+      "level": "info",
+      "text": "3 sessions on this machine"
+    },
+    {
+      "type": "table",
+      "columns": [
+        "Name",
+        "State",
+        "Repo"
+      ],
+      "rows": [
+        {
+          "cells": [
+            "scratch",
+            "running",
+            "rita"
+          ],
+          "actions": [
+            {
+              "label": "Restart",
+              "action": "restart",
+              "args": {
+                "id": "1a2b"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "form",
+      "action": "spawn",
+      "submit": "Start",
+      "fields": [
+        {
+          "name": "name",
+          "label": "Name",
+          "kind": "text",
+          "required": true
+        }
+      ]
+    }
+  ]
+}

@@ -1008,6 +1008,18 @@ impl Engine {
     /// Run a named action of an enabled plugin: capability-checked, grant-checked, bounded by the
     /// action's deadline, and audited before the result is returned.
     pub fn invoke(&self, plugin: &str, action: &str, args: Value, session: &str) -> Value {
+        self.invoke_by(plugin, action, args, session, None)
+    }
+
+    /// Run an action the operator posted from a console page. The caller has checked the operator
+    /// token; `login` is who signed in. Only actions marked `operator = true` run this way, and only
+    /// this way: the plugin finds `{"operator": {"login": ...}}` in its args, which no other caller can
+    /// set, and the audit row records who posted it.
+    pub fn invoke_operator(&self, plugin: &str, action: &str, args: Value, session: &str, login: &str) -> Value {
+        self.invoke_by(plugin, action, args, session, Some(login))
+    }
+
+    fn invoke_by(&self, plugin: &str, action: &str, mut args: Value, session: &str, operator: Option<&str>) -> Value {
         let l = self.loaded();
         let now = now_ms();
         let refuse = |code: &str, message: String| json!({"ok": false, "error": {"code": code, "message": message}});
@@ -1023,6 +1035,46 @@ impl Engine {
                 entry.manifest.actions.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
             ));
         };
+        match (operator, act.operator) {
+            (None, true) => {
+                return refuse(
+                    "capability_denied",
+                    format!(
+                    "{plugin}.{action} is an operator action: it runs only when the operator posts it from the console \
+                     page. Fix: ask the operator to use the console."
+                ),
+                )
+            }
+            (Some(_), false) => {
+                return refuse(
+                    "capability_denied",
+                    format!(
+                    "{plugin}.{action} is not marked operator = true, so it cannot be posted from the console. Fix: \
+                     add operator = true to [actions.{action}] if the operator should run it from a page."
+                ),
+                )
+            }
+            // For an app, `args.operator` means "the operator posted this"; only the core says so.
+            (None, false) if entry.manifest.has_kind("app") && args.get("operator").is_some() => {
+                return refuse(
+                    "capability_denied",
+                    format!(
+                        "args.operator is set only by the core, for an action the operator posted from the console. \
+                     Fix: drop the operator key from the arguments of {plugin}.{action}."
+                    ),
+                )
+            }
+            _ => {}
+        }
+        if let Some(login) = operator {
+            if args.is_null() {
+                args = json!({});
+            }
+            let Some(obj) = args.as_object_mut() else {
+                return refuse("bad_args", format!("the arguments posted to {plugin}.{action} must be an object."));
+            };
+            obj.insert("operator".into(), json!({"login": login}));
+        }
         let mut row = NewAudit {
             ts_ms: now,
             session: session.into(),
@@ -1031,6 +1083,9 @@ impl Engine {
             plugin: plugin.into(),
             input_hash: sha256_hex(args.to_string().as_bytes()),
             decision: "allow".into(),
+            detail: operator
+                .map(|login| json!({"posted_by": "operator", "login": login, "via": "console"}).to_string())
+                .unwrap_or_default(),
             ..NewAudit::default()
         };
         if let Some(name) = &act.grant {
@@ -1072,7 +1127,11 @@ impl Engine {
             matches!(result, Err(host::Failure::Timeout)),
             matches!(result, Err(ref f) if *f != host::Failure::Timeout),
         ));
-        row.detail = json!({"us": us}).to_string();
+        row.detail = match operator {
+            Some(login) => json!({"us": us, "posted_by": "operator", "login": login, "via": "console"}),
+            None => json!({"us": us}),
+        }
+        .to_string();
         if let Err(f) = &result {
             row.decision = "error".into();
             row.reason = f.to_string();
@@ -1127,7 +1186,10 @@ impl Engine {
                     "state": e.is_missing().map(|w| format!("not loaded: {w}")).unwrap_or_else(|| "loaded".into()),
                     "events": m.events.iter().map(|e| e.as_str()).collect::<Vec<_>>(),
                     "deadline_ms": m.deadline_ms,
-                    "actions": m.actions.iter().map(|a| json!({"name": a.name, "grant": a.grant, "writes": a.writes, "deadline_ms": a.deadline_ms})).collect::<Vec<_>>(),
+                    "actions": m.actions.iter().map(|a| json!({"name": a.name, "grant": a.grant, "writes": a.writes, "deadline_ms": a.deadline_ms,
+                                                          "operator": a.operator, "confirm": a.confirm})).collect::<Vec<_>>(),
+                    "console": {"nav": m.console_nav.iter().map(|n| json!({"path": n.path, "label": n.label, "order": n.order})).collect::<Vec<_>>(),
+                                "links": m.console_links.iter().map(|k| json!({"url": k.url, "label": k.label})).collect::<Vec<_>>()},
                     "capabilities": {"secrets": m.secrets, "network": m.network, "writes": m.writes, "store": m.store, "meter": m.meter},
                     "declared": {"context_tokens": m.context_tokens, "model_calls": m.model_calls},
                     "measured": {"calls": u.0, "wall_ms_avg": if u.0 > 0 { u.1 as f64 / u.0 as f64 / 1000.0 } else { 0.0 },

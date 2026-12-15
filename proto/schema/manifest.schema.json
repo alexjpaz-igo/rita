@@ -177,6 +177,72 @@
           },
           "writes": {
             "type": "boolean"
+          },
+          "operator": {
+            "type": "boolean",
+            "description": "May be posted from a console page (kind app only), and only so: the core runs it with the operator's attested login in args.operator."
+          },
+          "confirm": {
+            "type": "string",
+            "minLength": 1,
+            "description": "With operator = true: the question the console asks before posting the action."
+          }
+        }
+      }
+    },
+    "console": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Console pages and links of an app plugin (RFC 0003). Only kind app may declare it.",
+      "properties": {
+        "nav": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "label"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "pattern": "^(?!a/|a$)[a-z0-9-]+(/[a-z0-9-]+)*$",
+                "description": "Served at /x/<plugin>/<path> by the page action."
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[^\\u0000-\\u001f]{1,32}$"
+              },
+              "order": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000
+              }
+            }
+          }
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "url",
+              "label"
+            ],
+            "properties": {
+              "url": {
+                "type": "string",
+                "pattern": "^https?://[^/\\s\"<>\\\\`]+[^\\s\"<>\\\\`]*$"
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[^\\u0000-\\u001f]{1,32}$"
+              }
+            }
           }
         }
       }

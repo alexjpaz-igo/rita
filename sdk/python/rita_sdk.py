@@ -129,6 +129,133 @@ def route(route, kind="", reason="", confidence=None, layer="", **extra):
     return {"route": record}
 
 
+class view:
+    """Console pages for an `app` plugin: build view v1 (proto/schema/view.schema.json) as plain dicts.
+
+        @rita.action("page")
+        def page(args):                 # {"path": "sessions", "query": {...}, "caller": {...}}
+            return rita.view.page("Sessions", [
+                rita.view.notice("2 sessions"),
+                rita.view.table(["Name", "State"], [
+                    rita.view.row(["scratch", rita.view.status("running", "ok")],
+                                  [rita.view.action("Restart", "restart", {"id": "1a2b"})]),
+                ]),
+            ], refresh_s=15)
+
+        @rita.action("restart")         # operator = true in plugin.toml
+        def restart(args):              # posted fields as strings, plus args["operator"]["login"]
+            return rita.view.redirect("/x/my-app/sessions", notice="Restarted")
+
+    The console renders every string as text: there is no way to send HTML or script.
+    """
+
+    @staticmethod
+    def page(title, blocks, refresh_s=None):
+        out = {"v": 1, "title": title, "blocks": list(blocks)}
+        if refresh_s is not None:
+            out["refresh_s"] = refresh_s
+        return out
+
+    @staticmethod
+    def redirect(path, notice=None):
+        """An action's reply: go to a console path (starting with one /), showing `notice` once."""
+        out = {"redirect": path}
+        if notice is not None:
+            out["notice"] = notice
+        return out
+
+    @staticmethod
+    def heading(text, level=2):
+        return {"type": "heading", "text": text, "level": level}
+
+    @staticmethod
+    def text(text):
+        return {"type": "text", "text": text}
+
+    @staticmethod
+    def code(text):
+        return {"type": "code", "text": text}
+
+    @staticmethod
+    def notice(text, level="info"):
+        """`level` is info, warn or error."""
+        return {"type": "notice", "level": level, "text": text}
+
+    @staticmethod
+    def link(text, url):
+        """A link block: http(s), or a console path starting with /."""
+        return {"type": "link", "text": text, "url": url}
+
+    @staticmethod
+    def kv(items):
+        """Key-value pairs: a dict, or a list of (key, cell) pairs."""
+        pairs = items.items() if isinstance(items, dict) else items
+        return {"type": "kv", "items": [{"key": str(k), "value": v} for k, v in pairs]}
+
+    @staticmethod
+    def list(items):
+        return {"type": "list", "items": [i for i in items]}
+
+    @staticmethod
+    def status(text, tone=None):
+        """A badge cell. `tone` is ok, warn, bad or info; without it the console picks one from the word."""
+        out = {"status": text}
+        if tone is not None:
+            out["tone"] = tone
+        return out
+
+    @staticmethod
+    def cell_link(text, url):
+        """A link cell (tables, lists, kv values)."""
+        return {"link": url, "text": text}
+
+    @staticmethod
+    def row(cells, actions=None):
+        out = {"cells": [c for c in cells]}
+        if actions:
+            out["actions"] = [a for a in actions]
+        return out
+
+    @staticmethod
+    def table(columns, rows, empty=None):
+        """`rows` are lists of cells, or view.row(cells, actions)."""
+        out = {"type": "table", "columns": [str(c) for c in columns], "rows": [r for r in rows]}
+        if empty is not None:
+            out["empty"] = empty
+        return out
+
+    @staticmethod
+    def action(label, action, args=None, style=None):
+        """A row action: posts `action` (declared operator = true) with `args` (scalars) as form fields."""
+        out = {"label": label, "action": action}
+        if args:
+            out["args"] = dict(args)
+        if style is not None:
+            out["style"] = style
+        return out
+
+    @staticmethod
+    def button(label, action, args=None, style=None):
+        out = view.action(label, action, args, style)
+        out["type"] = "button"
+        return out
+
+    @staticmethod
+    def field(name, kind="text", label=None, required=False, value=None, options=None, placeholder=None):
+        """`kind` is text, textarea, number, select, toggle or hidden. Values arrive as strings."""
+        out = {"name": name, "kind": kind}
+        for key, v in (("label", label), ("value", value), ("options", options), ("placeholder", placeholder)):
+            if v is not None:
+                out[key] = v
+        if required:
+            out["required"] = True
+        return out
+
+    @staticmethod
+    def form(action, fields, submit="Submit"):
+        return {"type": "form", "action": action, "submit": submit, "fields": [f for f in fields]}
+
+
 class _Api:
     """Callbacks into the core. In `run` they travel over stdio; in `simulate` a mock answers."""
 

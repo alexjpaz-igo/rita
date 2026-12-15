@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "blocks": [
+    {
+      "type": "form",
+      "action": "save",
+      "fields": [
+        {
+          "name": "f",
+          "kind": "password"
+        }
+      ]
+    }
+  ]
+}

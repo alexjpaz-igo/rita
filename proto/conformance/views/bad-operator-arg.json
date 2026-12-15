@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "blocks": [
+    {
+      "type": "button",
+      "label": "x",
+      "action": "restart",
+      "args": {
+        "operator": "me"
+      }
+    }
+  ]
+}

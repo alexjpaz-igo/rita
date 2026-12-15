@@ -1,0 +1,540 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "rita/proto/v1/view.schema.json",
+  "title": "View v1: what an app plugin's page action returns, or an operator action's reply",
+  "description": "Rendered by the console with its own markup (RFC 0003). Every string is text: no HTML, no script. An action's reply is a view (shown in place) or a redirect.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/view"
+    },
+    {
+      "$ref": "#/$defs/redirect"
+    }
+  ],
+  "$defs": {
+    "view": {
+      "type": "object",
+      "required": [
+        "v",
+        "blocks"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "title": {
+          "type": "string",
+          "description": "The page heading; the plugin name when absent."
+        },
+        "refresh_s": {
+          "type": "number",
+          "minimum": 5,
+          "maximum": 3600,
+          "description": "Reload every this many seconds (a meta refresh). The console clamps to 5..3600."
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/block"
+          }
+        }
+      }
+    },
+    "redirect": {
+      "type": "object",
+      "required": [
+        "redirect"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "redirect": {
+          "type": "string",
+          "pattern": "^/(?![/\\\\])[^\\s\\\\\"<>`]*$",
+          "description": "A path on this console, e.g. /x/<plugin>/<page>."
+        },
+        "notice": {
+          "type": "string",
+          "description": "Shown once on the page redirected to."
+        }
+      }
+    },
+    "block": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Unknown types are valid JSON but the console shows them as an unsupported block and logs them.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/heading"
+        },
+        {
+          "$ref": "#/$defs/text"
+        },
+        {
+          "$ref": "#/$defs/kv"
+        },
+        {
+          "$ref": "#/$defs/table"
+        },
+        {
+          "$ref": "#/$defs/list"
+        },
+        {
+          "$ref": "#/$defs/form"
+        },
+        {
+          "$ref": "#/$defs/button"
+        },
+        {
+          "$ref": "#/$defs/link"
+        },
+        {
+          "$ref": "#/$defs/notice"
+        },
+        {
+          "$ref": "#/$defs/code"
+        }
+      ]
+    },
+    "heading": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "heading"
+        },
+        "text": {
+          "type": "string"
+        },
+        "level": {
+          "type": "integer",
+          "enum": [
+            2,
+            3
+          ]
+        }
+      }
+    },
+    "text": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "text"
+        },
+        "text": {
+          "type": "string",
+          "description": "Plain text; line breaks kept. Links only through a link block or cell."
+        }
+      }
+    },
+    "code": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "code"
+        },
+        "text": {
+          "type": "string",
+          "description": "Preformatted."
+        }
+      }
+    },
+    "notice": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "notice"
+        },
+        "text": {
+          "type": "string"
+        },
+        "level": {
+          "enum": [
+            "info",
+            "warn",
+            "error"
+          ]
+        }
+      }
+    },
+    "link": {
+      "type": "object",
+      "required": [
+        "type",
+        "url"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "link"
+        },
+        "url": {
+          "$ref": "#/$defs/url"
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "kv": {
+      "type": "object",
+      "required": [
+        "type",
+        "items"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "kv"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "key",
+              "value"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "$ref": "#/$defs/cell"
+              }
+            }
+          }
+        }
+      }
+    },
+    "list": {
+      "type": "object",
+      "required": [
+        "type",
+        "items"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "list"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cell"
+          }
+        }
+      }
+    },
+    "table": {
+      "type": "object",
+      "required": [
+        "type",
+        "columns",
+        "rows"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "table"
+        },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "empty": {
+          "type": "string",
+          "description": "Shown when there are no rows."
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/cell"
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "cells"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "cells": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/cell"
+                    }
+                  },
+                  "actions": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/action"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "button": {
+      "type": "object",
+      "required": [
+        "type",
+        "label",
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "button"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "type": "string",
+          "pattern": "^(?!_)(?!operator$)[A-Za-z0-9_-]{1,64}$"
+        },
+        "args": {
+          "$ref": "#/$defs/args"
+        },
+        "style": {
+          "enum": [
+            "go",
+            "stop"
+          ]
+        }
+      }
+    },
+    "action": {
+      "type": "object",
+      "required": [
+        "label",
+        "action"
+      ],
+      "additionalProperties": false,
+      "description": "A row action: posts the action (declared operator = true) with args as form fields.",
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "type": "string",
+          "pattern": "^(?!_)(?!operator$)[A-Za-z0-9_-]{1,64}$"
+        },
+        "args": {
+          "$ref": "#/$defs/args"
+        },
+        "style": {
+          "enum": [
+            "go",
+            "stop"
+          ]
+        }
+      }
+    },
+    "args": {
+      "type": "object",
+      "additionalProperties": {
+        "type": [
+          "string",
+          "number",
+          "boolean",
+          "null"
+        ]
+      },
+      "description": "Posted as form fields, so the plugin receives every value as a string. Names are [A-Za-z0-9_-], not _... and not operator.",
+      "propertyNames": {
+        "pattern": "^(?!_)(?!operator$)[A-Za-z0-9_-]{1,64}$"
+      }
+    },
+    "form": {
+      "type": "object",
+      "required": [
+        "type",
+        "action",
+        "fields"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "form"
+        },
+        "action": {
+          "type": "string",
+          "pattern": "^(?!_)(?!operator$)[A-Za-z0-9_-]{1,64}$"
+        },
+        "submit": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/field"
+          }
+        }
+      }
+    },
+    "field": {
+      "type": "object",
+      "required": [
+        "name",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "description": "Posted values arrive as strings; a toggle as \"true\" or \"false\".",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^(?!_)(?!operator$)[A-Za-z0-9_-]{1,64}$"
+        },
+        "label": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "text",
+            "textarea",
+            "number",
+            "select",
+            "toggle",
+            "hidden"
+          ]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "value": {
+          "type": [
+            "string",
+            "number",
+            "boolean",
+            "null"
+          ]
+        },
+        "placeholder": {
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "description": "For select: values, or {value, label}.",
+          "items": {
+            "oneOf": [
+              {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              },
+              {
+                "type": "object",
+                "required": [
+                  "value"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "value": {
+                    "type": [
+                      "string",
+                      "number"
+                    ]
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "cell": {
+      "description": "Text (a scalar), a status badge, or a link.",
+      "oneOf": [
+        {
+          "type": [
+            "string",
+            "number",
+            "boolean",
+            "null"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "type": "string"
+            },
+            "tone": {
+              "enum": [
+                "ok",
+                "warn",
+                "bad",
+                "info"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "link"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "link": {
+              "$ref": "#/$defs/url"
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "url": {
+      "type": "string",
+      "description": "http(s) with a host, or a console path starting with one /. Anything else is shown as inert text.",
+      "pattern": "^(https?://[^/\\s\\\\\"<>`][^\\s\\\\\"<>`]*|/(?![/\\\\])[^\\s\\\\\"<>`]*)$"
+    }
+  }
+}

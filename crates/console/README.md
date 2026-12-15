@@ -30,8 +30,8 @@ when others can read it, or when it sits inside a `--workspace` directory or any
 
 HTML (server-rendered, no script, CSP `default-src 'none'`; follows the device's dark mode; tables
 fold into cards on a narrow screen): `/activity`, `/grants`, `/rules`, `/usage`, `/dials`, `/config`, `/evals`,
-`/plugins`, `/policy`, `/login`, `/login/<code>`. The navigation is built from each route file's `//! nav:` line. Form posts: `/login`, `/login/<code>`, `/logout`, `/grants/{id}/approve|deny|revoke`,
-`/policy/{id}/approve|reject`, `/dials/{name}`, `/config/{plugin}/{key}` (`value`), `/config/{plugin}` (`key`, `value`: add a key).
+`/plugins`, `/policy`, `/login`, `/login/<code>`. The navigation is built from each route file's `//! nav:` line, followed by an "Apps" group: the pages and links of loaded `app` plugins (below). Form posts: `/login`, `/login/<code>`, `/logout`, `/grants/{id}/approve|deny|revoke`,
+`/policy/{id}/approve|reject`, `/dials/{name}`, `/config/{plugin}/{key}` (`value`), `/config/{plugin}` (`key`, `value`: add a key), `/x/{plugin}/a/{action}`.
 
 JSON under `/api/v1`:
 
@@ -49,6 +49,27 @@ JSON under `/api/v1`:
 | `POST config/{plugin}/{key}` | operator | `{"value":"<new value>"}`; the entry as in force, plus `requested`, `applied`, `policy_change` |
 | `GET whoami` | read | `{"class":"local"\|"tailnet","login":..,"node":..,"operator":bool}` |
 | `GET /healthz` | none (Host still checked) | `{"ok":true}` |
+| `GET apps` | read | `{"apps":[{"plugin","pages":[{"path","label","order","href"}],"links":[{"url","label"}],"actions":[{"name","operator","confirm"}]}]}` |
+| `GET apps/{plugin}/view?path=` | read | `{"plugin","path","view","audit_seq"}`: the `page` action's view as the plugin sent it |
+| `POST apps/{plugin}/actions/{action}` | operator | a JSON object of arguments (typed); `"_confirmed": true` for an action with `confirm` (else 409 with `confirm`); `{"ok":true,"reply":<view or redirect>,"audit_seq"}` |
+
+## App pages (RFC 0003)
+
+An `app` plugin adds pages as data. `GET /x/{plugin}/{path}` invokes its `page` action with
+`{"path", "query", "caller": {"class", "login"}}` and renders the view it returns
+(`proto/schema/view.schema.json`, `src/view.rs`): every string is escaped, links are http(s) (with
+`rel="noopener noreferrer"`) or a console path, anything else is inert text, and a block the console
+does not know is "unsupported block" and logged on stderr. No plugin HTML, CSS or script is ever
+served, and the CSP stays `default-src 'none'`. `refresh_s` is a meta refresh clamped to 5..3600 s.
+
+Forms and buttons post to `POST /x/{plugin}/a/{action}` (`src/routes/app_actions.rs`): the operator
+session as for any write (else 403), an action the plugin declared `operator = true` (else 403), no
+`operator` field (400). An action with `confirm` first answers with a confirmation page whose button
+posts again with `_confirmed=1`. The backend (`ConsoleData::invoke_app`) runs the action as an
+operator post: `rita console` sends it to the daemon with the operator token, the daemon checks it
+and the engine adds `{"operator": {"login": ...}}` and records `posted_by: operator` on the audit
+row. The reply is a view, shown in place, or `{"redirect": "<console path>", "notice"}`, a 303 with
+the notice shown once; a redirect off the console is 502.
 
 ## Data
 
@@ -59,7 +80,8 @@ core. Two implementations exist:
   the engine's `inspect` report. A decision is one compare-and-set on the grant's status
   (`Store::grant_decide`), a signed receipt for approvals, and an audit row (`grant_approved`,
   `grant_denied`, `grant_revoked`); if the audit row cannot be written the decision is undone.
-- `data::MemoryData` is in memory, for this crate's tests and `rita-console --demo`.
+- `data::MemoryData` is in memory, for this crate's tests and `rita-console --demo` (which includes a
+  demo `app` plugin, `demo-sessions`, with a Sessions page whose actions run nothing).
 
 What `rita console` shows from real data, and what it cannot yet:
 
@@ -106,6 +128,9 @@ address and prints `tailnet-bind: SKIPPED` when they are missing.
 
 ## Not done
 
+- App pages: posted fields reach the plugin as strings (the console keeps no form state); no file
+  upload field; `no-console-write` does not name the `/x/.../a/...` routes (the token and the session
+  cookie, which every write needs, are named already).
 - No device-token routes for a fleet (`POST /api/v1/events`, opening a pending grant remotely):
   there is no remote store to serve.
 - Evals shows no live scores and no variant comparison: nothing on an instance stores them. No channel or

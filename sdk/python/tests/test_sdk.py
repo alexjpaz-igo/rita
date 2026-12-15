@@ -5,6 +5,7 @@ import pathlib
 import sys
 import unittest
 
+ROOT = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import rita_sdk as rita  # noqa: E402
 
@@ -43,6 +44,27 @@ class SdkTest(unittest.TestCase):
         self.assertEqual(rita.simulate("prompt", {"prompt": "x"})["route"], {
             "v": 1, "route": "fast", "kind": "build", "reason": "short", "layer": "rule", "confidence": 0.5, "alternatives": ["deep"]})
         self.assertEqual(rita.simulate("post_tool", {}), {})
+
+    def test_view_helpers_build_valid_views(self):
+        sys.path.insert(0, str(ROOT / "proto/conformance"))
+        import run as conformance  # noqa: E402
+        v = rita.view
+        page = v.page("Sessions", [
+            v.notice("2 sessions"), v.heading("Now", level=3), v.text("plain"), v.code("$ ls"),
+            v.kv({"State": v.status("running", "ok"), "Docs": v.cell_link("docs", "https://docs.example")}),
+            v.table(["Name", "State"], [["a", v.status("idle")],
+                                        v.row(["b", "c"], [v.action("Restart", "restart", {"id": "1a2b"}, style="stop")])],
+                    empty="none"),
+            v.list(["x", v.status("warn", "warn")]),
+            v.form("spawn", [v.field("name", required=True, label="Name"), v.field("on", "toggle", value=True),
+                             v.field("mode", "select", options=["a", {"value": "b", "label": "Bee"}])], submit="Start"),
+            v.button("Stop", "stop", {"id": 7}), v.link("Tracker", "https://tracker.example"),
+        ], refresh_s=15)
+        self.assertEqual(conformance.check(page, "view.schema.json"), [])
+        self.assertEqual(conformance.check(v.redirect("/x/app/sessions", notice="ok"), "view.schema.json"), [])
+        # Seeded red: the schema refuses what the console would not render.
+        self.assertNotEqual(conformance.check(v.page("x", [v.link("x", "javascript:alert(1)")]), "view.schema.json"), [])
+        self.assertNotEqual(conformance.check(v.redirect("https://evil.example"), "view.schema.json"), [])
 
     def test_simulate_invoke(self):
         self.assertEqual(rita.simulate_invoke("status", {}), {"result": {"ok": True}})
