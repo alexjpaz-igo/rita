@@ -7,6 +7,9 @@
 
 A scenario module defines `run(t)` and, to prove it can fail, `red(t)`: the same checks against a
 setup with the guard taken away. `red` must raise AssertionError; if it passes, the scenario fails.
+A scenario with `KNOWN_GAP = "<what is missing; when and how it gets fixed>"` asserts the secure
+behaviour rita does not have yet: its failure is reported as `gap`, not as a failure, and once it
+passes the suite fails until the marker is removed (so a fixed gap cannot stay marked).
 Set `DAEMON = False` to start with no daemon. Needs a release build (`make build`). No network.
 """
 import argparse
@@ -56,7 +59,7 @@ def main():
     paths = sorted((HERE / "scenarios").glob("*/scenario.py"))
     if args.filter:
         paths = [p for p in paths if any(f in p.parent.name for f in args.filter)]
-    failed, ran, reds = [], 0, 0
+    failed, gaps, ran, reds = [], [], 0, 0
     started = time.time()
     for path in paths:
         module = load(path)
@@ -68,6 +71,17 @@ def main():
             t0 = time.time()
             problem = attempt(module, "run", mode)
             label = f"{name} [{mode}]"
+            gap = getattr(module, "KNOWN_GAP", None)
+            if gap:
+                # The scenario asserts the secure behaviour rita does not have yet: failing is the
+                # expected state and is reported, passing means the gap is closed and the marker goes.
+                if problem:
+                    gaps.append(label)
+                    print(f"gap   {label}  ({time.time() - t0:.1f}s): {gap}")
+                else:
+                    failed.append(label)
+                    print(f"FAIL  {label}: the known gap is closed. Fix: remove KNOWN_GAP from {path.relative_to(HERE)}.")
+                continue
             if problem:
                 failed.append(label)
                 print(f"FAIL  {label}\n{problem}")
@@ -81,8 +95,10 @@ def main():
                     continue
                 note = ", seen red"
             print(f"ok    {label}  ({time.time() - t0:.1f}s{note})")
-    print(f"\ne2e [{args.deploy}]: {ran - len(failed)}/{ran} scenario runs pass ({len(paths)} scenarios x modes; {reds} seeded-red checks) "
+    print(f"\ne2e [{args.deploy}]: {ran - len(failed) - len(gaps)}/{ran} scenario runs pass ({len(paths)} scenarios x modes; {reds} seeded-red checks) "
           f"in {time.time() - started:.0f}s")
+    if gaps:
+        print(f"known gaps ({len(gaps)}, to close before v1.0.0): " + ", ".join(gaps))
     if failed:
         print("failed: " + ", ".join(failed))
         return 1

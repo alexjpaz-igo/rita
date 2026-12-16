@@ -127,6 +127,17 @@ pub fn check(name: &str, text: &str, start: usize, end: usize, value: &str) -> b
     match name {
         "" => true,
         "luhn" => luhn(value),
+        "card" => {
+            let digits: Vec<char> = value.chars().filter(char::is_ascii_digit).collect();
+            luhn(value) && !(digits.len() == 13 && digits[0] == '1')
+        }
+        "not-service-email" => {
+            let lower = value.to_lowercase();
+            let (local, domain) = lower.split_once('@').unwrap_or((&lower, ""));
+            let service = ["noreply", "no-reply", "donotreply", "do-not-reply", "git"].contains(&local)
+                || domain == "users.noreply.github.com";
+            !service
+        }
         "not-sha1" => value.chars().count() != 40,
         "has-digit" => value.chars().any(|c| c.is_ascii_digit()),
         "not-placeholder" => !value.starts_with("secret://") && !value.chars().all(|c| "x*.".contains(c)),

@@ -84,6 +84,13 @@ def check(name, text, start, end, value):
         return True
     if name == "luhn":
         return _luhn(value)
+    if name == "card":
+        digits = "".join(c for c in value if c in _DIGITS)
+        return _luhn(value) and not (len(digits) == 13 and digits[0] == "1")
+    if name == "not-service-email":
+        local, _, domain = value.lower().partition("@")
+        service = local in ("noreply", "no-reply", "donotreply", "do-not-reply", "git") or domain == "users.noreply.github.com"
+        return not service
     if name == "not-sha1":
         return len(value) != 40
     if name == "has-digit":

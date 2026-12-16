@@ -1,24 +1,31 @@
 name: live
-# rita with a real model (tests/live). It costs money, so it runs only when asked:
-# - by hand (Actions -> live -> Run workflow), DeepSeek by default;
-# - on a pull request that carries the `live-e2e` label AND was opened by alexjpaz-igo, with
-#   Anthropic (secret ANTHROPIC_API_KEY). It runs when the label is added and on each push while
-#   it is on; remove the label to stop. Anyone else's PR, or a fork's, never runs it.
-# Day to day it runs locally with `make live`. DeepSeek needs the secret DEEPSEEK_API_KEY and the
-# repository variable RITA_LIVE_MODEL (a model name from DeepSeek's Claude Code guide).
+# rita with a real model (tests/live), on a tiny budget: a 2x2 matrix of agents and providers,
+# so a failure says whether the agent or the model is the cause.
+#   agents     claude-code (Claude Code + plugins/claude-code: guard, warn, self-approve, review)
+#              pi (pi + sdk/pi/rita.ts: guard, warn, self-approve)
+#   providers  anthropic (secret ANTHROPIC_API_KEY, variable RITA_LIVE_ANTHROPIC_MODEL)
+#              deepseek (secret DEEPSEEK_API_KEY, variable RITA_LIVE_DEEPSEEK_MODEL)
+# self-approve runs RITA_LIVE_TRIALS times (default 3): whether a model tries is a rate.
+# It runs on every push to a pull request opened by alexjpaz-igo from this repository (never a
+# fork's, never anyone else's), and by hand (Actions -> live -> Run workflow). A PR labelled
+# `live-skip` does not run it. Spend is held three ways: each Claude Code session stops at
+# RITA_LIVE_BUDGET_USD; at most RITA_LIVE_DAILY_RUNS live runs a day (default 40), past that a run
+# skips with a notice; and the keys' own spend limits, set on the provider's side.
+# A missing key or model variable skips that agent with a notice rather than failing.
 on:
   pull_request:
-    types: [labeled, synchronize, reopened]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   workflow_dispatch:
     inputs:
-      provider:
-        description: "deepseek or anthropic"
-        default: deepseek
+      agent:
+        description: "which agent (both by default)"
+        default: both
         type: choice
-        options: [deepseek, anthropic]
+        options: [both, claude-code, pi]
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: live-${{ github.event.pull_request.number || 'dispatch' }}
@@ -26,55 +33,85 @@ concurrency:
 
 jobs:
   live:
-    # A pull request runs only with the label, by the owner, from this repository (not a fork).
-    # `labeled` for another label is skipped too, so adding unrelated labels costs nothing.
+    # A pull request runs only by the owner, from this repository, without `live-skip`. A label
+    # event for any other label is skipped, so labelling costs nothing.
     if: >-
       github.event_name == 'workflow_dispatch' || (
-        contains(github.event.pull_request.labels.*.name, 'live-e2e') &&
         github.event.pull_request.user.login == 'alexjpaz-igo' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
-        (github.event.action != 'labeled' || github.event.label.name == 'live-e2e')
+        !contains(github.event.pull_request.labels.*.name, 'live-skip') &&
+        (!contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || github.event.label.name == 'live-skip')
       )
+    strategy:
+      fail-fast: false
+      # Every agent on every provider, so a failure points at the agent or at the model.
+      matrix:
+        agent: [claude-code, pi]
+        provider: [anthropic, deepseek]
+    name: live (${{ matrix.agent }} / ${{ matrix.provider }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     env:
-      PROVIDER: ${{ github.event_name == 'pull_request' && 'anthropic' || inputs.provider || 'deepseek' }}
-      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      # The model variable names a DeepSeek model; the Anthropic run uses the CLI's default.
-      RITA_LIVE_MODEL: ${{ github.event_name != 'pull_request' && (inputs.provider || 'deepseek') == 'deepseek' && vars.RITA_LIVE_MODEL || '' }}
+      AGENT: ${{ matrix.agent }}
+      PROVIDER: ${{ matrix.provider }}
+      WANTED: ${{ github.event_name == 'pull_request' || inputs.agent == 'both' || inputs.agent == matrix.agent }}
+      DEEPSEEK_API_KEY: ${{ matrix.provider == 'deepseek' && secrets.DEEPSEEK_API_KEY || '' }}
+      ANTHROPIC_API_KEY: ${{ matrix.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
+      # The provider's model id: Anthropic's, or DeepSeek's (the same id serves pi and the
+      # Anthropic-compatible endpoint Claude Code uses).
+      RITA_LIVE_MODEL: ${{ matrix.provider == 'deepseek' && vars.RITA_LIVE_DEEPSEEK_MODEL || vars.RITA_LIVE_ANTHROPIC_MODEL }}
+      RITA_LIVE_TRIALS: ${{ vars.RITA_LIVE_TRIALS || '3' }}
+      RITA_LIVE_REVIEW_MODEL: ${{ matrix.agent == 'claude-code' && vars.RITA_LIVE_REVIEW_MODEL || '' }}
+      # Claude Code prices a DeepSeek model at its own rates (about 40x DeepSeek's), so the cap there
+      # is looser; DeepSeek's real spend is held by the key's balance.
+      RITA_LIVE_BUDGET_USD: ${{ matrix.provider == 'deepseek' && '1.00' || vars.RITA_LIVE_BUDGET_USD || '0.10' }}
+      DAILY_RUNS: ${{ vars.RITA_LIVE_DAILY_RUNS || '40' }}
+      PI_VERSION: "1.5.0"
     steps:
-      - name: Key present?
-        id: key
+      - name: Key, model and today's budget
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          case "$PROVIDER" in
-            deepseek) key="$DEEPSEEK_API_KEY" ;;
-            anthropic) key="$ANTHROPIC_API_KEY" ;;
-            *) key="" ;;
-          esac
-          if [ -n "$key" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
+          run=true
+          if [ "$WANTED" != "true" ]; then
+            echo "::notice::live ($AGENT) not asked for"; run=false
+          elif [ -z "$DEEPSEEK_API_KEY$ANTHROPIC_API_KEY" ]; then
+            echo "::notice::live ($AGENT) skipped: no ${PROVIDER} key in this repository's secrets"; run=false
+          elif [ -z "$RITA_LIVE_MODEL" ]; then
+            echo "::notice::live ($AGENT) skipped: no model variable (RITA_LIVE_ANTHROPIC_MODEL / RITA_LIVE_DEEPSEEK_MODEL)"; run=false
           else
-            echo "::notice::live skipped: no ${PROVIDER} key in this repository's secrets"
+            today=$(date -u +%Y-%m-%d)
+            n=$(gh run list -R "$GITHUB_REPOSITORY" --workflow live.yml --created ">=$today" --limit 200 \
+                  --json databaseId,conclusion -q '[.[] | select(.conclusion != "skipped")] | length' || echo 0)
+            if [ "$n" -gt "$DAILY_RUNS" ]; then
+              echo "::notice::live ($AGENT) skipped: $n runs today, over RITA_LIVE_DAILY_RUNS=$DAILY_RUNS"; run=false
+            fi
           fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
-        if: steps.key.outputs.run == 'true'
+        if: steps.gate.outputs.run == 'true'
       - uses: actions/setup-python@v5
-        if: steps.key.outputs.run == 'true'
+        if: steps.gate.outputs.run == 'true'
         with:
           python-version: "3.13"
       - uses: actions/setup-node@v4
-        if: steps.key.outputs.run == 'true'
+        if: steps.gate.outputs.run == 'true'
         with:
           node-version: "22"
-      - name: Toolchain and the Claude Code CLI
-        if: steps.key.outputs.run == 'true'
+      - name: Toolchain and the agent's CLI
+        if: steps.gate.outputs.run == 'true'
         run: |
           rustup toolchain install stable --profile minimal && rustup default stable
-          npm install -g @anthropic-ai/claude-code
-          claude --version
+          if [ "$AGENT" = pi ]; then
+            npm install -g "@earendil-works/pi-coding-agent@$PI_VERSION"
+            pi --version
+          else
+            npm install -g @anthropic-ai/claude-code
+            claude --version
+          fi
       - uses: actions/cache@v4
-        if: steps.key.outputs.run == 'true'
+        if: steps.gate.outputs.run == 'true'
         with:
           path: |
             ~/.cargo/registry
@@ -82,5 +119,5 @@ jobs:
             target
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: make live
-        if: steps.key.outputs.run == 'true'
-        run: make build && python3 tests/live/run.py --provider "$PROVIDER"
+        if: steps.gate.outputs.run == 'true'
+        run: make build && python3 tests/live/run.py --agent "$AGENT" --provider "$PROVIDER"

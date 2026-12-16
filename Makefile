@@ -47,6 +47,7 @@ test: build conformance ## Unit and integration tests, both SDKs, every plugin's
 	$(PY) -m unittest discover -s deploy/tests
 	$(PY) -m unittest discover -s tests/install
 	$(PY) -m unittest discover -s tools/tests
+	$(PY) -m unittest discover -s tests/live/tests
 
 conformance: build ## Both SDKs against the protocol cases; the schemas; a broken plugin must fail.
 	$(PY) proto/conformance/run.py --schemas
@@ -104,7 +105,7 @@ endif
 check: lint test scaffold e2e perf size ## Everything CI runs.
 	@echo "check: ok"
 
-live: build ## Opt-in, costs money: a real model through rita (tests/live). DEEPSEEK_API_KEY or ANTHROPIC_API_KEY.
+live: build ## Opt-in, costs money: a real model through rita (tests/live). DEEPSEEK_API_KEY or ANTHROPIC_API_KEY; LIVE="--agent pi" for pi.
 	$(PY) tests/live/run.py $(LIVE)
 
 quick: lint test ## The inner loop: lint and tests, no scaffold, e2e or perf. Pair with `make e2e E2E=<name>`.
