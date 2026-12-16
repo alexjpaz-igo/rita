@@ -16,6 +16,7 @@ import datetime
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -236,6 +237,21 @@ def review_report(r, out_dir, head):
     return out
 
 
+def cmd_restart(ids, all_, delay):
+    """`/rita:restart`: `rita claude-code restart`, which respawns the sessions from a detached process
+    after the delay, so this answers at once. The one command here that changes something: the operator
+    typed it."""
+    bad = [i for i in ids if not re.fullmatch(r"[0-9a-f]{6,16}", i)]
+    if bad:
+        print(f"Not restarted: {', '.join(bad)} is not a background session's short id (see `claude agents`).")
+        return 2
+    args = ["claude-code", "restart", *(["--all"] if all_ else ids), "--delay", str(delay)]
+    code, out, err = run_rita(*args)
+    text = (out + err).strip()
+    print(text if code == 0 else f"Not restarted: {text or f'rita claude-code restart exited {code}'}")
+    return code
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="rita_cc.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -244,7 +260,15 @@ def main(argv=None):
     sub.add_parser("line")
     rv = sub.add_parser("review")
     rv.add_argument("tier", nargs="?", default="quick", choices=["quick", "full", "hotfix"])
+    rs = sub.add_parser("restart")
+    rs.add_argument("ids", nargs="*")
+    rs.add_argument("--all", action="store_true")
+    rs.add_argument("--delay", type=int, default=15, choices=range(0, 601), metavar="0-600")
     a = ap.parse_args(argv)
+    if a.cmd == "restart":
+        if "all" in a.ids:  # `/rita:restart all` reads naturally
+            a.ids, a.all = [i for i in a.ids if i != "all"], True
+        return cmd_restart(a.ids, a.all, a.delay)
     if a.cmd == "status":
         return cmd_status(a.what)
     if a.cmd == "line":

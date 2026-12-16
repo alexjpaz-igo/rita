@@ -152,12 +152,44 @@ class Review(Base):
         self.assertIn("The review did not run: the plugin review is not enabled", out)
 
 
+class Restart(Base):
+    """`/rita:restart`: passes only ids, --all and --delay to `rita claude-code restart`."""
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def test_default_is_this_session(self):
+        code, out = self.run_script("restart")
+        self.assertEqual(code, 0, out)
+        self.assertIn("this session", out)
+        self.assertEqual(self.calls(), [["claude-code", "restart", "--delay", "15"]])
+
+    def test_all_and_ids(self):
+        self.run_script("restart", "all")
+        self.run_script("restart", "--all", "--delay", "30")
+        self.run_script("restart", "a9099620", "1df3252c")
+        self.assertEqual(self.calls(), [["claude-code", "restart", "--all", "--delay", "15"],
+                                        ["claude-code", "restart", "--all", "--delay", "30"],
+                                        ["claude-code", "restart", "a9099620", "1df3252c", "--delay", "15"]])
+
+    def test_red_a_bad_id_never_reaches_rita(self):
+        code, out = self.run_script("restart", "x;rm")
+        self.assertEqual(code, 2)
+        self.assertIn("Not restarted", out)
+        self.assertEqual(self.calls(), [])
+
+    def test_rita_refusing_is_shown(self):
+        code, out = self.run_script("restart", "deadbeef")
+        self.assertEqual(code, 1)
+        self.assertIn("Not restarted: rita claude-code restart: no background session deadbeef", out)
+
+
 class Files(unittest.TestCase):
     """What ships: every command calls a subcommand that exists, and nothing can approve."""
 
     def test_commands_call_the_script_read_only(self):
         commands = sorted((PLUGIN / "commands").glob("*.md"))
-        self.assertEqual([c.stem for c in commands], ["grants", "review", "spend", "status"])
+        self.assertEqual([c.stem for c in commands], ["grants", "restart", "review", "spend", "status"])
         for c in commands:
             text = c.read_text()
             self.assertIn("${CLAUDE_PLUGIN_ROOT}/scripts/rita_cc.py", text, c)

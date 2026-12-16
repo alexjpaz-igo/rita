@@ -31,5 +31,11 @@ if args[:4] == ["plugin", "invoke", "review", "run"]:
     reply = json.load(open(os.environ["FAKE_RITA_INVOKE"]))
     print(json.dumps(reply))
     sys.exit(0 if reply.get("ok") else 1)
+if args[:2] == ["claude-code", "restart"]:
+    if "deadbeef" in args:
+        print("rita claude-code restart: no background session deadbeef is running on this machine", file=sys.stderr)
+        sys.exit(1)
+    print("restarting 1 session(s) in 15s: me (1df3252c), this session\nlog: /state/claude-code/restart.log")
+    sys.exit(0)
 print(f"fake rita: unexpected {args}", file=sys.stderr)
 sys.exit(2)
