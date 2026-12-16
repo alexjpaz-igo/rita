@@ -242,6 +242,9 @@ One deterministic scheme, used by the built-in `mask` guard and by the SDK's Pyt
   check fails, or that overlaps a span already taken, is retried one character further on. Then
   names: a capitalised name after a cue word, and the profile's known people. A token already in the
   text is never masked again.
+- **Allowed addresses**: an e-mail match that `allow_emails` lists (an exact address, compared
+  lower(trim()), or `@domain` for every address at exactly that domain) is taken but not masked: no
+  token, no finding, and no later pattern reads inside it. The leak audit ignores the setting.
 - **Leak audit**: `leaks(text)` names the kinds still readable, never the values. The default level
   is every secret, e-mail, phone, SSN and card the masker masks, so a fully switched-on masker's
   output audits clean. `strict` adds what must not leave a device although masking keeps it (any IP

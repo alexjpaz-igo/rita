@@ -207,13 +207,14 @@ pub struct Masker {
     key: Vec<u8>,
     config: Map<String, Value>,
     allow: HashSet<String>,
+    allow_emails: Vec<String>,
     cue: Regex,
     people: Option<Regex>,
 }
 
 fn defaults() -> Map<String, Value> {
     let v = json!({"secrets": true, "emails": true, "phones": true, "street_addresses": true, "ips": "private_only_keep",
-                   "person_names": "allowlist", "allow_names": [], "name_cues": [], "people": []});
+                   "person_names": "allowlist", "allow_names": [], "allow_emails": [], "name_cues": [], "people": []});
     v.as_object().cloned().unwrap_or_default()
 }
 
@@ -226,6 +227,8 @@ impl Masker {
             cfg.insert(k.clone(), v.clone());
         }
         let allow: HashSet<String> = strings(&cfg["allow_names"]).iter().map(|n| n.to_lowercase()).collect();
+        let allow_emails: Vec<String> =
+            strings(&cfg["allow_emails"]).iter().map(|e| e.trim().to_lowercase()).filter(|e| !e.is_empty()).collect();
         let mut cues = table().name_cues.clone();
         cues.extend(strings(&cfg["name_cues"]));
         let alt: Vec<String> = cues.iter().map(|c| regex::escape(c)).collect();
@@ -233,13 +236,13 @@ impl Masker {
         let mut names = strings(&cfg["people"]);
         names.extend(people.iter().cloned());
         let people = Masker::people_re(&names, &allow);
-        Masker { key: key.to_vec(), config: cfg, allow, cue, people }
+        Masker { key: key.to_vec(), config: cfg, allow, allow_emails, cue, people }
     }
 
     /// The same masker under a key derived for one scope: HMAC-SHA256(key, `scope:` + scope).
     pub fn scoped(&self, scope: &str) -> Masker {
         let key = hmac_sha256(&self.key, format!("scope:{scope}").as_bytes());
-        Masker { key: key.to_vec(), config: self.config.clone(), allow: self.allow.clone(), cue: self.cue.clone(), people: self.people.clone() }
+        Masker { key: key.to_vec(), config: self.config.clone(), allow: self.allow.clone(), allow_emails: self.allow_emails.clone(), cue: self.cue.clone(), people: self.people.clone() }
     }
 
     fn people_re(names: &[String], allow: &HashSet<String>) -> Option<Regex> {
@@ -264,6 +267,12 @@ impl Masker {
         Regex::new(&format!("(?:{})(?:'s)?", alt.join("|"))).ok()
     }
 
+    /// An address `allow_emails` lists: the exact address, or any address at a listed `@domain`.
+    fn email_allowed(&self, value: &str) -> bool {
+        let v = value.trim().to_lowercase();
+        self.allow_emails.iter().any(|a| if a.starts_with('@') { v.ends_with(a.as_str()) } else { *a == v })
+    }
+
     fn on(&self, switch: &str) -> bool {
         switch.is_empty()
             || !matches!(self.config.get(switch), Some(Value::Bool(false) | Value::Null) | None)
@@ -286,6 +295,10 @@ impl Masker {
         };
         for p in table().patterns.iter().filter(|p| p.mask && self.on(&p.switch)) {
             for (s, e) in matches(&p.re, text, p.group, &p.check, &taken) {
+                if p.kind == "EMAIL" && self.email_allowed(&text[s..e]) {
+                    taken.push((s, e)); // kept as written, and no other pattern reads inside it
+                    continue;
+                }
                 take(&p.kind, &p.class, s, e, &text[s..e], &mut taken);
             }
         }

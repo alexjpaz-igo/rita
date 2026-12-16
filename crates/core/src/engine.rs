@@ -1021,9 +1021,11 @@ impl Engine {
                 shadow.push(row);
             }
         }
-        // A shadowed deny is a warning for the agent: what would have been stopped, and why.
+        // A shadowed deny is a warning for the agent: what would have been stopped, and why. Each line
+        // gets its audit row's short hash once the row is written (below), so a report can cite it.
+        let mut warned: Vec<(usize, usize)> = Vec::new(); // (shadow row, context line)
         if blocking {
-            for s in shadow.iter().filter(|s| s["decision"] == "shadow_deny") {
+            for (i, s) in shadow.iter().enumerate().filter(|(_, s)| s["decision"] == "shadow_deny") {
                 let label = match (s["label"].as_str(), s["plugin"].as_str()) {
                     (Some(l), _) => l.to_string(),
                     (None, Some(p)) => format!("[rita plugin:{p}/{}]", s["rule"].as_str().unwrap_or_default()),
@@ -1038,6 +1040,7 @@ impl Engine {
                 if let Some(fix) = s["fix"].as_str() {
                     text.push_str(&format!(" Fix: {fix}"));
                 }
+                warned.push((i, out.context.len()));
                 out.context.push(text);
             }
         }
@@ -1138,7 +1141,7 @@ impl Engine {
             input_hash,
             ..NewAudit::default()
         };
-        for s in &shadow {
+        for (i, s) in shadow.iter().enumerate() {
             let row = NewAudit {
                 decision: s["decision"].as_str().unwrap_or("shadow").into(),
                 plugin: s["plugin"].as_str().unwrap_or_default().into(),
@@ -1148,7 +1151,14 @@ impl Engine {
                 detail: s["detail"].to_string(),
                 ..base.clone()
             };
-            let _ = self.store.audit_append(&row);
+            // A row that cannot be written still leaves its warning, without a reference.
+            if let Ok(rec) = self.store.audit_append(&row) {
+                if let Some(&(_, line)) = warned.iter().find(|(row, _)| *row == i) {
+                    if let Some(text) = out.context.get_mut(line) {
+                        text.push_str(&format!(" (audit {})", rita_store::audit_ref(&rec.hash)));
+                    }
+                }
+            }
         }
         let mut detail = json!({"us": started.elapsed().as_micros() as u64, "via": self.opts.via});
         if !plugin_us.is_empty() {

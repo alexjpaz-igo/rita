@@ -128,6 +128,14 @@ pub struct AuditRecord {
     pub hash: String,
 }
 
+/// How many hex characters of a record's chain hash name it in a warning (`audit d791bbb`).
+pub const AUDIT_REF_LEN: usize = 7;
+
+/// The short reference a warning prints for a record: the first [`AUDIT_REF_LEN`] hex characters of its hash.
+pub fn audit_ref(hash: &str) -> &str {
+    hash.get(..AUDIT_REF_LEN).unwrap_or(hash)
+}
+
 /// The chain hash of a record: sha256 over the previous hash and every field, in a fixed order.
 pub fn chain_hash(prev: &str, a: &NewAudit) -> String {
     let mut h = Sha256::new();
