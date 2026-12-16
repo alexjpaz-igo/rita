@@ -47,8 +47,21 @@ start. Run `sync` again after changing the profile. Every generated file is list
 | Command | What it does |
 | --- | --- |
 | `rita claude-code status` | What was generated, what you edited since, what was registered |
-| `rita claude-code clean` | Removes the generated files, keeping (and naming) any you edited unless `--force`, and takes back only the `CLAUDE_CODE_PLUGIN_DIRS` entries `--register` added |
+| `rita claude-code clean` | Removes the generated files and the command links, keeping (and naming) any you edited unless `--force`, and takes back only the `CLAUDE_CODE_PLUGIN_DIRS` entries `--register` added |
 | `rita claude-code reset` | `clean --force`, then Claude Code's settings as they were before rita: the original bytes, kept by `--register` in `settings.before-rita.json`, when nothing else in the file changed; otherwise the current file without rita's entries. Then rita's `claude-code` state is gone |
+
+### Commands on PATH
+
+A skill plugin may also ship `commands/<name>`: executables the operator types, such as
+`igo-login-viewer` (a rule says `! igo-login-viewer`). `sync` links each executable there into
+`~/.local/bin` (where rita itself is installed; `RITA_COMMANDS_DIR` moves it) and lists the link in
+the manifest. Hidden files, `*.md` and `*.test.*` are skipped.
+
+- A file already at that name that rita did not link is never replaced: `sync` names it and skips it.
+- One command name from two enabled plugins is refused, like a skill name.
+- A command the plugin drops, or a plugin the profile switches off, is unlinked at the next `sync`.
+- `clean` and `reset` remove every link that still points where `sync` put it; a link you changed
+  since is kept and named. `status` lists the linked commands.
 
 `sync` also writes the index of every tool the rules name, which the `refs` plugin uses to point a
 session at the stale rule when one of those tools does not exist. `rita refs check` checks every

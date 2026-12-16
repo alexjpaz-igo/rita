@@ -18,6 +18,12 @@
 //!   launcher or already running, still starts instead of failing. `reset --purge` removes
 //!   `<state>/claude-code/` entirely.
 //!
+//! - A skill plugin may also ship `commands/<name>`: executables the operator types (`! igo-login-viewer`).
+//!   `sync` links each into the commands directory (`$RITA_COMMANDS_DIR`, else `~/.local/bin`, where
+//!   rita itself is installed) and lists the link in the manifest; `clean` and `reset` remove the links
+//!   that still point where sync put them. A file there that rita did not link is never replaced, and
+//!   one name from two plugins is refused.
+//!
 //! Every subcommand takes `--dry-run`. The settings file is `$CLAUDE_CONFIG_DIR/settings.json`, else
 //! `~/.claude/settings.json`; registering rewrites it as sorted, two-space JSON.
 
@@ -35,11 +41,11 @@ const DIRS_VAR: &str = "CLAUDE_CODE_PLUGIN_DIRS";
 pub fn command() -> Command {
     let dry = || Arg::new("dry-run").long("dry-run").action(ArgAction::SetTrue).help("Say what would change, and change nothing");
     Command::new("claude-code")
-        .about("Hand the profile's skill plugins (rules, skills, agents) to Claude Code; clean up or reset")
+        .about("Hand the profile's skill plugins (rules, skills, agents, commands) to Claude Code; clean up or reset")
         .subcommand_required(true)
         .subcommand(
             Command::new("sync")
-                .about("Build one Claude Code plugin from the enabled skill plugins, under rita's state")
+                .about("Build one Claude Code plugin from the enabled skill plugins, under rita's state; link their commands onto PATH")
                 .arg(Arg::new("register").long("register").action(ArgAction::SetTrue)
                     .help("Also add it, and rita's claude-code plugin, to CLAUDE_CODE_PLUGIN_DIRS in Claude Code's settings (backed up first)"))
                 .arg(Arg::new("force").long("force").action(ArgAction::SetTrue).help("Replace generated files even if they were edited"))
@@ -49,7 +55,7 @@ pub fn command() -> Command {
             .arg(Arg::new("json").long("json").action(ArgAction::SetTrue)))
         .subcommand(
             Command::new("clean")
-                .about("Remove what sync wrote and take back what --register added")
+                .about("Remove what sync wrote and linked, and take back what --register added")
                 .arg(Arg::new("force").long("force").action(ArgAction::SetTrue).help("Remove generated files even if they were edited"))
                 .arg(dry()),
         )
@@ -143,6 +149,10 @@ fn describe(v: &Value) -> Vec<String> {
                                                            dirs.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(":"))),
         _ => out.push("not registered: load it with `claude --plugin-dir <plugin_dir>`, or sync --register".into()),
     }
+    if let Some(c) = v["commands"].as_array().filter(|c| !c.is_empty()) {
+        out.push(format!("{} command(s) linked in {}: {}", c.len(), v["commands_dir"].as_str().unwrap_or("?"),
+                         c.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")));
+    }
     out
 }
 
@@ -150,11 +160,19 @@ fn describe(v: &Value) -> Vec<String> {
 pub struct Workspace {
     pub dir: PathBuf,
     pub settings: PathBuf,
+    /// Where `sync` links the skill plugins' `commands/`: `$RITA_COMMANDS_DIR`, else `~/.local/bin`.
+    pub commands_dir: PathBuf,
+}
+
+/// `$RITA_COMMANDS_DIR`, else `~/.local/bin`.
+pub fn commands_dir() -> PathBuf {
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    env("RITA_COMMANDS_DIR").unwrap_or_else(|| env("HOME").unwrap_or_default().join(".local/bin"))
 }
 
 impl Workspace {
     pub fn new(dir: PathBuf, settings: PathBuf) -> Workspace {
-        Workspace { dir, settings }
+        Workspace { dir, settings, commands_dir: commands_dir() }
     }
     fn plugin(&self) -> PathBuf {
         self.dir.join("plugin")
@@ -214,6 +232,7 @@ impl Workspace {
     pub fn sync(&self, profile: &str, sources: &[(String, PathBuf)], force: bool, rita_plugin: Option<&Path>, register: bool,
                 dry: bool) -> Result<Vec<String>, String> {
         let files = self.build(profile, sources)?;
+        let commands = plugin_commands(sources)?;
         let previous = self.manifest()?;
         let edited = previous.as_ref().map(|m| self.edited(m)).unwrap_or_default();
         if !edited.is_empty() && !force {
@@ -230,6 +249,8 @@ impl Workspace {
             registered = record;
             out.extend(lines);
         }
+        let (linked, lines) = self.link_commands(&commands, previous.as_ref(), dry)?;
+        out.extend(lines);
         if dry {
             return Ok(out);
         }
@@ -244,7 +265,8 @@ impl Workspace {
             listed.insert(rel.clone(), json!({"sha256": sha256_hex(bytes), "from": from}));
         }
         let manifest = json!({"version": 1, "profile": profile, "rita": env!("RITA_VERSION"), "generated_at": iso(now_ms()),
-                              "plugin_dir": self.plugin(), "files": listed, "registered": registered});
+                              "plugin_dir": self.plugin(), "files": listed, "registered": registered,
+                              "commands_dir": self.commands_dir, "commands": linked});
         fs::write(self.manifest_path(), pretty(&manifest)).map_err(|e| format!("{}: {e}", self.manifest_path().display()))?;
         if registered.is_null() {
             out.push(format!("load it with: claude --plugin-dir {}  (or sync --register)", self.plugin().display()));
@@ -338,7 +360,8 @@ impl Workspace {
             .filter(|rel| !self.plugin().join(rel).exists()).collect();
         Ok(json!({"profile": m["profile"], "generated_at": m["generated_at"], "plugin_dir": m["plugin_dir"],
                   "files": m["files"].as_object().map(|f| f.len()).unwrap_or(0), "edited": self.edited(&m), "missing": missing,
-                  "settings": m["registered"]["settings"], "registered": m["registered"]["added"]}))
+                  "settings": m["registered"]["settings"], "registered": m["registered"]["added"],
+                  "commands_dir": m["commands_dir"], "commands": m["commands"].as_object().map(|c| c.keys().cloned().collect::<Vec<_>>()).unwrap_or_default()}))
     }
 
     pub fn clean(&self, force: bool, dry: bool) -> Result<Vec<String>, String> {
@@ -352,6 +375,7 @@ impl Workspace {
             out.push(format!("kept {k}: edited since sync (--force removes it)"));
         }
         out.extend(self.unregister(&m["registered"], dry)?);
+        out.extend(self.unlink_commands(&m, None, dry)?);
         if dry {
             return Ok(out);
         }
@@ -362,6 +386,7 @@ impl Workspace {
         } else {
             let mut m = m.clone();
             m["registered"] = Value::Null;
+            m["commands"] = json!({});
             m["files"] = json!(m["files"].as_object().into_iter().flatten().filter(|(k, _)| kept.contains(k))
                                .map(|(k, v)| (k.clone(), v.clone())).collect::<Map<_, _>>());
             fs::write(self.manifest_path(), pretty(&m)).map_err(|e| e.to_string())?;
@@ -459,6 +484,132 @@ impl Workspace {
         fs::write(&file, pretty(&body)).map_err(|e| format!("{}: {e}", file.display()))?;
         Ok(vec![format!("left an empty plugin at {} so sessions that load it still start (`reset --purge` removes it)", self.plugin().display())])
     }
+
+    /// Link `commands` into the commands directory. A link the previous sync made is replaced or, when its
+    /// command is gone, removed; anything else already at a name is left alone and named. Returns the
+    /// manifest's `commands` record (only what is rita's link now) and what changed.
+    fn link_commands(&self, commands: &BTreeMap<String, (PathBuf, String)>, previous: Option<&Value>, dry: bool)
+                     -> Result<(Map<String, Value>, Vec<String>), String> {
+        let prev = previous.map(|m| m["commands"].clone()).unwrap_or(Value::Null);
+        let ours_before = |name: &str, link: &Path| prev[name]["target"].as_str().is_some_and(|t| is_link_to(link, t));
+        let (mut record, mut linked, mut out) = (Map::new(), Vec::new(), Vec::new());
+        for (name, (target, from)) in commands {
+            let link = self.commands_dir.join(name);
+            let t = target.display().to_string();
+            let present = fs::symlink_metadata(&link).is_ok();
+            if present && !is_link_to(&link, &t) && !ours_before(name, &link) {
+                out.push(format!("skipped command {name}: {} is already there and rita did not link it", link.display()));
+                continue;
+            }
+            if !is_link_to(&link, &t) {
+                if !dry {
+                    fs::create_dir_all(&self.commands_dir).map_err(|e| format!("{}: {e}", self.commands_dir.display()))?;
+                    if present {
+                        fs::remove_file(&link).map_err(|e| format!("{}: {e}", link.display()))?;
+                    }
+                    symlink(target, &link).map_err(|e| format!("{}: {e}", link.display()))?;
+                }
+                linked.push(name.clone());
+            }
+            record.insert(name.clone(), json!({"link": link, "target": t, "from": from}));
+        }
+        if !linked.is_empty() {
+            out.push(format!("{} {} command(s) into {}: {}", if dry { "would link" } else { "linked" }, linked.len(),
+                             self.commands_dir.display(), linked.join(", ")));
+        }
+        if let Some(m) = previous {
+            out.extend(self.unlink_commands(m, Some(commands), dry)?);
+        }
+        if !record.is_empty() && !on_path(&self.commands_dir) {
+            out.push(format!("{} is not on PATH: add it in your shell rc to run these commands", self.commands_dir.display()));
+        }
+        Ok((record, out))
+    }
+
+    /// Remove the manifest's command links that still point where sync put them, except names in `keep`.
+    fn unlink_commands(&self, m: &Value, keep: Option<&BTreeMap<String, (PathBuf, String)>>, dry: bool) -> Result<Vec<String>, String> {
+        let mut gone = Vec::new();
+        let mut out = Vec::new();
+        for (name, c) in m["commands"].as_object().into_iter().flatten() {
+            if keep.is_some_and(|k| k.contains_key(name)) {
+                continue;
+            }
+            let link = PathBuf::from(c["link"].as_str().unwrap_or_default());
+            if is_link_to(&link, c["target"].as_str().unwrap_or_default()) {
+                if !dry {
+                    fs::remove_file(&link).map_err(|e| format!("{}: {e}", link.display()))?;
+                }
+                gone.push(name.clone());
+            } else if fs::symlink_metadata(&link).is_ok() {
+                out.push(format!("kept {}: it changed since sync, so it is not rita's link any more", link.display()));
+            }
+        }
+        if !gone.is_empty() {
+            let dir = m["commands_dir"].as_str().map(String::from).unwrap_or_else(|| self.commands_dir.display().to_string());
+            out.insert(0, format!("{} {} command link(s) from {dir}: {}", if dry { "would remove" } else { "removed" }, gone.len(), gone.join(", ")));
+        }
+        Ok(out)
+    }
+}
+
+/// Every enabled skill plugin's `commands/<name>` that is executable, as name -> (absolute path, plugin).
+/// Hidden files, `*.md` and `*.test.*` are not commands. One name from two plugins is refused.
+fn plugin_commands(sources: &[(String, PathBuf)]) -> Result<BTreeMap<String, (PathBuf, String)>, String> {
+    let mut out: BTreeMap<String, (PathBuf, String)> = BTreeMap::new();
+    for (plugin, dir) in sources {
+        let Ok(cdir) = fs::canonicalize(dir.join("commands")) else { continue };
+        let mut names: Vec<String> = fs::read_dir(&cdir).into_iter().flatten().flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        for name in names {
+            if name.starts_with('.') || name.ends_with(".md") || name.contains(".test.") {
+                continue;
+            }
+            let path = cdir.join(&name);
+            if !executable(&path) {
+                continue;
+            }
+            if let Some((_, other)) = out.get(&name) {
+                return Err(format!("command {name} comes from both {other} and {plugin}. Fix: rename one, or switch one plugin off in the profile"));
+            }
+            out.insert(name, (path, plugin.clone()));
+        }
+    }
+    Ok(out)
+}
+
+/// A regular file (through any symlink) with an execute bit.
+fn executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// `link` is a symlink whose target is exactly `target`.
+fn is_link_to(link: &Path, target: &str) -> bool {
+    !target.is_empty()
+        && fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink())
+        && fs::read_link(link).is_ok_and(|t| t.as_os_str() == std::ffi::OsStr::new(target))
+}
+
+#[cfg(unix)]
+fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+#[cfg(not(unix))]
+fn symlink(_target: &Path, _link: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "commands are linked on Unix only"))
+}
+
+fn on_path(dir: &Path) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d == dir))
 }
 
 fn pretty(v: &Value) -> String {
@@ -530,8 +681,11 @@ mod tests {
         }
     }
     fn tmp() -> T {
-        let p = std::env::temp_dir().join(format!("rita-cc-test-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        // A counter as well as the clock: macOS clocks tick in microseconds, and the tests run in parallel.
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let p = std::env::temp_dir().join(format!("rita-cc-test-{}-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         fs::create_dir_all(&p).unwrap();
         T(p)
     }
@@ -546,7 +700,18 @@ mod tests {
         (name.to_string(), d)
     }
     fn ws(t: &T) -> Workspace {
-        Workspace::new(t.0.join("state/claude-code"), t.0.join("claude/settings.json"))
+        let mut w = Workspace::new(t.0.join("state/claude-code"), t.0.join("claude/settings.json"));
+        w.commands_dir = t.0.join("bin");
+        w
+    }
+    #[cfg(unix)]
+    fn command(plugin: &Path, name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(plugin.join("commands")).unwrap();
+        let p = plugin.join("commands").join(name);
+        fs::write(&p, "#!/bin/sh\necho hi\n").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        p
     }
 
     #[test]
@@ -675,6 +840,72 @@ mod tests {
         assert!(w.settings.is_file());
         w.reset(false, false).unwrap();
         assert!(!w.settings.exists(), "it did not exist before rita");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_links_commands_and_clean_removes_only_its_links() {
+        let t = tmp();
+        let (name, dir) = skill_plugin(&t.0, "demo", "hello");
+        command(&dir, "demo-login");
+        command(&dir, "demo-other");
+        fs::write(dir.join("commands/README.md"), "not a command\n").unwrap();
+        fs::write(dir.join("commands/not-executable"), "x\n").unwrap();
+        let src = vec![(name, dir.clone())];
+        let w = ws(&t);
+        let out = w.sync("p", &src, false, None, false, false).unwrap().join("\n");
+        assert!(out.contains("linked 2 command(s)"), "{out}");
+        let link = w.commands_dir.join("demo-login");
+        assert_eq!(fs::read_link(&link).unwrap(), fs::canonicalize(dir.join("commands/demo-login")).unwrap());
+        assert!(!w.commands_dir.join("README.md").exists() && !w.commands_dir.join("not-executable").exists());
+        assert_eq!(w.status().unwrap()["commands"], json!(["demo-login", "demo-other"]));
+        let again = w.sync("p", &src, false, None, false, false).unwrap().join("\n");
+        assert!(!again.contains("linked"), "a second sync changes no link: {again}");
+
+        // A command the plugin drops is unlinked at the next sync.
+        fs::remove_file(dir.join("commands/demo-other")).unwrap();
+        let out = w.sync("p", &src, false, None, false, false).unwrap().join("\n");
+        assert!(out.contains("removed 1 command link(s)") && !w.commands_dir.join("demo-other").exists(), "{out}");
+
+        // The operator puts their own file where a link was: clean leaves it.
+        fs::remove_file(&link).unwrap();
+        fs::write(&link, "mine\n").unwrap();
+        let out = w.clean(false, false).unwrap().join("\n");
+        assert!(out.contains("kept") && out.contains("demo-login"), "{out}");
+        assert_eq!(fs::read_to_string(&link).unwrap(), "mine\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_never_replaces_a_file_it_did_not_link_and_reset_unlinks() {
+        let t = tmp();
+        let (name, dir) = skill_plugin(&t.0, "demo", "hello");
+        command(&dir, "taken");
+        command(&dir, "free");
+        let w = ws(&t);
+        fs::create_dir_all(&w.commands_dir).unwrap();
+        fs::write(w.commands_dir.join("taken"), "the operator's own\n").unwrap();
+        let out = w.sync("p", &[(name, dir)], false, None, false, false).unwrap().join("\n");
+        assert!(out.contains("skipped command taken") && out.contains("linked 1 command(s)"), "{out}");
+        assert_eq!(fs::read_to_string(w.commands_dir.join("taken")).unwrap(), "the operator's own\n");
+        let dry = w.reset(true, false).unwrap().join("\n");
+        assert!(dry.contains("would remove 1 command link(s)") && w.commands_dir.join("free").exists(), "{dry}");
+        w.reset(false, false).unwrap();
+        assert!(fs::symlink_metadata(w.commands_dir.join("free")).is_err(), "reset unlinks it");
+        assert!(w.commands_dir.join("taken").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn seeded_red_two_plugins_with_one_command_name_refuse() {
+        let t = tmp();
+        let a = skill_plugin(&t.0, "a", "one");
+        let b = skill_plugin(&t.0, "b", "two");
+        fs::remove_file(b.1.join("agents/helper.md")).unwrap();
+        command(&a.1, "same");
+        command(&b.1, "same");
+        let e = ws(&t).sync("p", &[a, b], false, None, false, false).unwrap_err();
+        assert!(e.contains("command same comes from both a and b"), "{e}");
     }
 
     #[test]
