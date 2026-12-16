@@ -2,7 +2,8 @@
 //!
 //! - `rita inspect` prints the profile, the policy layers, each plugin's switch, declared cost and
 //!   measured time, and the alerts.
-//! - `rita inspect --explain <seq>` explains a recorded decision.
+//! - `rita inspect --explain <seq>` explains a recorded decision; `--explain <hash>` takes the
+//!   `(audit d791bbb)` reference a warning ends with (7 or more hex characters of the record's hash).
 //! - `rita inspect --explain -` reads an event (`{"event": "pre_tool", "input": {...}}`) on stdin
 //!   and traces how it would be decided, without recording anything.
 //! - `rita inspect --explain` answers: which rules never fire, which are always granted, and which
@@ -24,8 +25,8 @@ pub fn command() -> Command {
                 .long("explain")
                 .num_args(0..=1)
                 .default_missing_value("self")
-                .value_name("SEQ|-")
-                .help("Explain a recorded decision, an event on stdin (-), or the configuration itself"),
+                .value_name("SEQ|HASH|-")
+                .help("Explain a recorded decision (its number, or the hash a warning names), an event on stdin (-), or the configuration itself"),
         )
 }
 
@@ -60,9 +61,9 @@ pub fn run(m: &ArgMatches) -> i32 {
         }
         Some("self") => explain_self(&report, m.get_flag("json")),
         Some("-") => explain_event(m.get_flag("json")),
-        Some(seq) => match seq.parse::<u64>() {
+        Some(given) => match record_seq(given) {
             Ok(seq) => explain_record(seq, &report, m.get_flag("json")),
-            Err(_) => app::fail(format!("--explain {seq:?}: give a record number from `rita audit`, or - for an event on stdin.")),
+            Err(e) => app::fail(e),
         },
     }
 }
@@ -227,6 +228,42 @@ fn explain_event(as_json: bool) -> i32 {
     }
     println!("\n(nothing was recorded)");
     0
+}
+
+/// The record a `--explain` argument names: a number shorter than a reference is a `seq`; 7 or more hex
+/// characters are a hash prefix (an all-digit one that matches no hash is read as a `seq`).
+fn record_seq(given: &str) -> Result<u64, String> {
+    let hint = "give a record number from `rita audit`, the hash a warning names (`audit d791bbb`), or - for an event on stdin.";
+    let hex = given.len() >= rita_store::AUDIT_REF_LEN && given.chars().all(|c| c.is_ascii_hexdigit());
+    if !hex {
+        return given.parse::<u64>().map_err(|_| format!("--explain {given:?}: {hint}"));
+    }
+    let store = app::open_store(&app::home())?;
+    let found = matching_hashes(&*store, &given.to_ascii_lowercase()).map_err(|e| e.to_string())?;
+    match (found.as_slice(), given.parse::<u64>()) {
+        ([one], _) => Ok(*one),
+        ([], Ok(seq)) => Ok(seq),
+        ([], Err(_)) => Err(format!("--explain {given}: no audit record has a hash starting so. {hint}")),
+        (many, _) => Err(format!(
+            "--explain {given}: {} records have a hash starting so ({}); give more characters.",
+            many.len(),
+            many.iter().map(u64::to_string).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
+/// Every record whose chain hash starts with `prefix`, read a page at a time.
+fn matching_hashes(store: &dyn rita_store::Store, prefix: &str) -> rita_store::Result<Vec<u64>> {
+    const PAGE: usize = 5000;
+    let (mut after, mut out) = (0u64, Vec::new());
+    loop {
+        let page = store.audit_query(&AuditQuery { after_seq: after, limit: PAGE, ..AuditQuery::default() })?;
+        out.extend(page.iter().filter(|r| r.hash.starts_with(prefix)).map(|r| r.seq));
+        match page.last() {
+            Some(r) if page.len() == PAGE => after = r.seq,
+            _ => return Ok(out),
+        }
+    }
 }
 
 fn explain_record(seq: u64, report: &Value, as_json: bool) -> i32 {
