@@ -10,7 +10,7 @@ prompt and tool call, without wrapping or replacing Claude Code.
 | Hooks | `.claude-plugin/plugin.json`, `hooks/hooks.json` | Claude Code |
 | Slash commands | `commands/*.md`, `scripts/rita_cc.py` | Claude Code |
 | MCP server (read-only) | `.mcp.json`, `scripts/rita_mcp.py` | Claude Code (the agent calls its tools) |
-| Skill | `skills/dev-loop/SKILL.md` | Claude Code |
+| Skills | `skills/dev-loop/SKILL.md`, `skills/restart-session/SKILL.md` | Claude Code |
 | Mod: status line and panel | `mods/rita-status/` (a plugin of its own) | Claude Code |
 
 Skill plugins' `rules/`, `skills/` and `agents/` reach Claude Code through `rita claude-code sync`, which
@@ -42,13 +42,15 @@ counts `turns`. With the daemon down the hook client does it in its own process.
 
 The plugin is named `rita`, so its commands are `/rita:<name>`. Each runs `scripts/rita_cc.py`,
 which reads `rita status --json` (read-only: it writes nothing, never starts the daemon and never
-reads the operator token). Every command has `disable-model-invocation: true`: only you run them.
+reads the operator token). The exception is `/rita:restart`, which runs `rita claude-code restart`.
+Every command has `disable-model-invocation: true`: only you run them.
 
 | Command | Shows |
 | --- | --- |
 | `/rita:status` | everything below in one view |
 | `/rita:grants` | pending grants (id, grant, rule, session, reason) and the last five denies |
 | `/rita:spend` | today's metered spend (UTC day) against the profile's `budget_usd_per_day` dial |
+| `/rita:restart [all\|<id>...]` | restarts this background session (default), the named ones, or all of them after 15 s, with `claude respawn` from a detached process; each keeps its name, conversation and Remote Control |
 | `/rita:review [quick\|full\|hotfix]` | runs the `review` plugin on `git diff HEAD` of the working tree; prints the verdict, the findings and the receipt path |
 
 **No command approves.** Approving stays with the operator, in their own terminal
@@ -83,6 +85,15 @@ dial, and the server never runs `rita grant` or reads the operator token. Argume
 through a shell; anything else is refused before rita runs. An unknown tool name (`approve`, ...)
 gets an error that says approving is the operator's. Each tool call is still an `mcp__...` tool
 call through rita's PreToolUse hook, so policy can deny it and it is audited.
+
+## Skill: restart sessions
+
+`skills/restart-session/SKILL.md` has Claude restart sessions with `rita claude-code restart`: this
+background session by default, named ids, or `--all`, after a sync or update or when the operator asks.
+`claude respawn` refuses to run inside the session it restarts (it reads `CLAUDE_JOB_DIR`), so rita
+checks the ids against `claude agents --json`, then respawns them from a detached `sh` in its own process
+group, with no `CLAUDE*` variables, after `--delay` seconds (default 15), the calling session last.
+Results: `<state>/claude-code/restart.log`. Interactive sessions can't be respawned; `--all` counts them.
 
 ## Skill: the dev loop
 

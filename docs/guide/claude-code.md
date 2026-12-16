@@ -49,6 +49,7 @@ start. Run `sync` again after changing the profile. Every generated file is list
 | `rita claude-code status` | What was generated, what you edited since, what was registered |
 | `rita claude-code clean` | Removes the generated files and the command links, keeping (and naming) any you edited unless `--force`, and takes back only the `CLAUDE_CODE_PLUGIN_DIRS` entries `--register` added |
 | `rita claude-code reset` | `clean --force`, then Claude Code's settings as they were before rita: the original bytes, kept by `--register` in `settings.before-rita.json`, when nothing else in the file changed; otherwise the current file without rita's entries. Then rita's `claude-code` state is gone |
+| `rita claude-code restart [<id>...\|--all]` | Restarts background Claude Code sessions with `claude respawn`: the one it runs in (the default), the named ones, or all of them, the calling one last. It runs from a detached process with no `CLAUDE*` variables, after `--delay` seconds (default 15), so a session can restart itself. Each keeps its name, conversation and Remote Control. Log: `<state>/claude-code/restart.log`. Interactive sessions are left alone |
 
 ### Commands on PATH
 

@@ -24,6 +24,9 @@
 //!   that still point where sync put them. A file there that rita did not link is never replaced, and
 //!   one name from two plugins is refused.
 //!
+//! - `restart` restarts background Claude Code sessions (the calling one, named ids, or `--all`) with
+//!   `claude respawn`, from a detached process so a session can restart itself: `claude_code/restart.rs`.
+//!
 //! Every subcommand takes `--dry-run`. The settings file is `$CLAUDE_CONFIG_DIR/settings.json`, else
 //! `~/.claude/settings.json`; registering rewrites it as sorted, two-space JSON.
 
@@ -34,6 +37,9 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+#[path = "claude_code/restart.rs"]
+mod restart;
 
 const PLUGIN_NAME: &str = "rita-skills";
 const DIRS_VAR: &str = "CLAUDE_CODE_PLUGIN_DIRS";
@@ -66,6 +72,16 @@ pub fn command() -> Command {
                     .help("Also remove the plugin directory (a session started with --plugin-dir on it then fails at start)"))
                 .arg(dry()),
         )
+        .subcommand(
+            Command::new("restart")
+                .about("Restart background Claude Code sessions (this one by default, or --all): each keeps its name, conversation and Remote Control")
+                .arg(Arg::new("id").num_args(0..).help("Short ids of background sessions (`claude agents`); default: the session this runs in"))
+                .arg(Arg::new("all").long("all").action(ArgAction::SetTrue).conflicts_with("id")
+                    .help("Every background session on this machine, this one last"))
+                .arg(Arg::new("delay").long("delay").value_parser(clap::value_parser!(u64).range(0..=restart::DELAY_MAX))
+                    .default_value("15").help("Seconds to wait before restarting, so the reply that ran it gets out first (0-600)"))
+                .arg(dry()),
+        )
 }
 
 pub fn run(m: &ArgMatches) -> i32 {
@@ -93,6 +109,7 @@ pub fn run(m: &ArgMatches) -> i32 {
         }),
         "clean" => ws.clean(force, dry),
         "reset" => ws.reset(dry, sub.get_flag("purge")),
+        "restart" => restart_sessions(&home, sub, dry),
         _ => unreachable!("clap knows the subcommands"),
     };
     match result {
@@ -104,6 +121,21 @@ pub fn run(m: &ArgMatches) -> i32 {
         }
         Err(e) => app::fail(format!("rita claude-code {name}: {e}")),
     }
+}
+
+fn restart_sessions(home: &rita_core::Home, m: &ArgMatches, dry: bool) -> Result<Vec<String>, String> {
+    let claude = std::env::var("CLAUDE_BIN").ok().filter(|c| !c.is_empty()).unwrap_or_else(|| "claude".into());
+    let job = std::env::var("CLAUDE_JOB_DIR").ok();
+    let own = restart::own_id(job.as_deref());
+    let ids: Vec<String> = m.get_many::<String>("id").map(|v| v.cloned().collect()).unwrap_or_default();
+    let interactive_here = job.is_none() && std::env::var_os("CLAUDECODE").is_some();
+    let plan = restart::plan(&restart::sessions(&claude)?, &ids, m.get_flag("all"), own.as_deref(), interactive_here)?;
+    let delay = *m.get_one::<u64>("delay").unwrap_or(&restart::DELAY_DEFAULT);
+    let log = home.state.join("claude-code/restart.log");
+    if !dry {
+        restart::spawn(&claude, &plan, delay, &log, std::env::vars())?;
+    }
+    Ok(restart::describe(&plan, own.as_deref(), delay, &log, dry))
 }
 
 /// `$CLAUDE_CONFIG_DIR/settings.json`, else `~/.claude/settings.json`.
