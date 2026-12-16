@@ -325,6 +325,59 @@ fn warn_only_profile_records_and_warns_but_never_blocks() {
     assert_eq!(strict.handle(bash("echo zebra")).decision, "deny");
 }
 
+/// Each warning ends with its own audit row's short hash, so a report can cite the record
+/// (`rita inspect --explain <hash>`). Red: before this, the line was built with no reference.
+#[test]
+fn warn_only_warnings_name_their_audit_row() {
+    let f = Fixture::new();
+    let body = format!("[plugins]\nenable = [\"words\"]\n{CORE_ON}words = \"enforce\"\nenforcement = \"shadow\"\n");
+    f.profile(&body);
+    let e = f.engine(vec![word_guard("words", "zebra")], Some("test"));
+
+    // Two warnings in one call: each names its own row, not the other's.
+    let out = e.handle(bash("rm -rf / zebra"));
+    let rows = audit(&e);
+    let warnings: Vec<_> = out.context.iter().filter(|c| c.contains("rita warning")).collect();
+    assert_eq!(warnings.len(), 2, "{:?}", out.context);
+    for rule in ["no-rm-rf-root-or-home", "no-word"] {
+        let row = rows.iter().find(|r| r.body.decision == "shadow_deny" && r.body.rule == rule).unwrap();
+        let short = rita_store::audit_ref(&row.hash);
+        assert_eq!(short.len(), 7);
+        let line = warnings.iter().find(|c| c.contains(&format!("/{rule}]"))).unwrap();
+        assert!(line.ends_with(&format!(" (audit {short})")), "{line}");
+    }
+
+    // A prompt's warning carries it too (a profile that does not load warns on every event).
+    let g = Fixture::new();
+    g.write(
+        "profiles/test/policy/loosen.json",
+        r#"{"rules":[{"id":"no-rm-rf-root-or-home","tool":"^Never$","decision":"deny"}]}"#,
+    );
+    g.profile(&format!("{CORE_ON}[policy]\nfiles = [\"policy/loosen.json\"]\n"));
+    let invalid = g.never_blocking(vec![], Some("test"));
+    let said = invalid.handle(prompt("fix the profile"));
+    let row = audit(&invalid).into_iter().rev().find(|r| r.body.decision == "shadow_deny").unwrap();
+    assert_eq!(row.body.event, "prompt");
+    let reference = format!(" (audit {})", rita_store::audit_ref(&row.hash));
+    assert!(said.context.iter().any(|c| c.contains("rita warning") && c.ends_with(&reference)), "{:?}", said.context);
+
+    // A dry run records nothing, so it names nothing.
+    let dry = e.explain(bash("echo zebra"));
+    let lines = dry["outcome"]["context"].as_array().unwrap();
+    assert!(lines.iter().any(|c| c.as_str().unwrap().contains("rita warning")));
+    assert!(lines.iter().all(|c| !c.as_str().unwrap().contains("(audit ")), "{lines:?}");
+
+    // A row that cannot be written keeps its warning, without a reference.
+    let store = Arc::new(FailingAudit { inner: SqliteStore::memory().unwrap(), fail: AtomicBool::new(true) });
+    let failing = f.engine_with(vec![word_guard("words", "zebra")], store, Some("test"));
+    let lost = failing.handle(bash("echo zebra"));
+    assert!(
+        lost.context.iter().any(|c| c.contains("[rita plugin:words/no-word]") && !c.contains("(audit ")),
+        "{:?}",
+        lost.context
+    );
+}
+
 /// Answers every grant on its own, as the `auto` approval mode does.
 struct AutoAsker;
 impl rita_core::Asker for AutoAsker {

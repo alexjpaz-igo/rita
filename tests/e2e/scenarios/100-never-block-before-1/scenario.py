@@ -1,10 +1,12 @@
 """Before 1.0.0 rita never blocks a prompt or a tool call, whatever the cause. Through the real hooks,
 with no test switch: a core rule under `secure` and a grant rule are allowed with a warning and are
-on the record as `shadow_deny`; a profile that does not parse, with the daemon gone (the cold start
+on the record as `shadow_deny`, each warning naming its record (`(audit <hash>)`, which `rita inspect
+--explain` takes); a profile that does not parse, with the daemon gone (the cold start
 that used to deny everything), still lets tool calls and the prompt through; a hook payload that is
 not JSON and a store that cannot be opened do too. Seeded red: the test build with
 RITA_TEST_ENFORCE=1 blocks the same calls."""
 import json
+import re
 import subprocess
 
 from harness import RITA
@@ -34,7 +36,15 @@ def check(t, env):
     assert cc.get("hookSpecificOutput", {}).get("permissionDecision") not in ("deny", "ask"), cc
 
     t.profile("", policy={"deploy.json": [DEPLOY]})
-    allowed(t.bash("make deploy", env=env), "a rule that names a grant")
+    deploy = t.bash("make deploy", env=env)
+    allowed(deploy, "a rule that names a grant")
+    # The warning names its audit record, and that reference finds it.
+    ref = next((m.group(1) for c in deploy["context"] if (m := re.search(r"\(audit ([0-9a-f]{7})\)$", c))), None)
+    assert ref, deploy["context"]
+    code, text = t.rita("inspect", "--explain", ref, env=env)
+    assert code == 0 and "shadow_deny" in text and '"no-deploy"' in text, (code, text)
+    code, text = t.rita("inspect", "--explain", "fffffff", env=env)
+    assert code != 0 and "no audit record" in text, (code, text)
     code, out = t.rita("grant", "list", "--json", env=env)
     assert '"pending"' not in out, f"no grant is requested: {out}"
 
