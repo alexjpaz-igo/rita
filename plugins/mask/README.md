@@ -36,8 +36,13 @@ salt = "per-org"        # the key while no `mask-key` secret is set; default "ri
 scope = "session"       # tokens differ per session; default "key": stable under the key
 emails = false          # rita_mask settings: secrets, emails, phones, street_addresses,
 ips = "keep"            #   ips ("keep" turns it off), person_names ("off"),
-people = ["Dana Q"]     #   allow_names, name_cues, people
+people = ["Dana Q"]     #   allow_names, allow_emails, name_cues, people
+allow_emails = ["bot@example.com", "@example.org"]
 ```
+
+`allow_emails` lists addresses that are never personal data, such as a bot's commit trailer: an exact
+address (any case), or `@domain` for every address at exactly that domain (not its subdomains). A listed
+address is no finding: no token, no `pii-in-tool-input`, no context line. The leak audit still counts it.
 
 The key: set the secret `mask-key` (for example `RITA_SECRET_MASK_KEY`, or a file under the secrets
 directory). The guard never reveals it: it finds the values and the core makes their tokens (the

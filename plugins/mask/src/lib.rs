@@ -19,7 +19,8 @@
 //! salt = "per-org"      # the key when no `mask-key` secret is set; default "rita"
 //! scope = "session"     # tokens differ per session; default "key" (stable under the key)
 //! emails = false        # any rita_mask setting: secrets, emails, phones, street_addresses, ips,
-//! people = ["Dana Q"]   #   person_names, allow_names, name_cues, people
+//! people = ["Dana Q"]   #   person_names, allow_names, allow_emails, name_cues, people
+//! allow_emails = ["bot@example.com", "@example.org"]  # never personal data: an address, or a whole domain
 //! ```
 
 #[path = "engine.rs"]
@@ -285,6 +286,13 @@ mod tests {
             let r = simulate_with(&plugin(), EventKind::PreTool, write(content), &strict);
             assert_eq!(r.rule.as_deref(), Some("pii-in-tool-input"), "{content}");
         }
+        // An address the profile allows is not personal data; another address in the same input still is.
+        let allowing = MockApi::with_config(&[("pii", json!("deny")), ("allow_emails", json!(["bot@example.com", "@example.org"]))]);
+        for content in ["Co-Authored-By: Bot <Bot@Example.com>", "from ops@example.org"] {
+            assert!(simulate_with(&plugin(), EventKind::PreTool, write(content), &allowing).is_none(), "{content}");
+        }
+        let r = simulate_with(&plugin(), EventKind::PreTool, write("bot@example.com and jane.doe@example.test"), &allowing);
+        assert_eq!(r.rule.as_deref(), Some("pii-in-tool-input"));
         // A number that fails the Luhn check is not a card.
         assert!(simulate_with(&plugin(), EventKind::PreTool, write("id 4111 1111 1111 1112"), &strict).is_none());
     }

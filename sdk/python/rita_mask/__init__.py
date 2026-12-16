@@ -32,6 +32,7 @@ DEFAULT_CONFIG = {
     "ips": "private_only_keep",     # mask public addresses, keep private ones; "keep" turns it off
     "person_names": "allowlist",    # names after a cue word, unless allow-listed; "off" turns it off
     "allow_names": [],              # capitalised words that are never a person (products, vendors)
+    "allow_emails": [],             # addresses that are never personal data: "x@example.com", or "@example.com" for a domain
     "name_cues": [],                # extra cue words, added to the table's
     "people": [],                   # known full names; every occurrence is masked
 }
@@ -131,6 +132,7 @@ class Masker:
         self.salt = self.key                       # the earlier name
         self.config = {**DEFAULT_CONFIG, **(config or {})}
         self._allow = {str(n).lower() for n in self.config.get("allow_names") or []}
+        self._allow_emails = [a for a in (str(e).strip().lower() for e in self.config.get("allow_emails") or []) if a]
         cues = list(TABLE["name_cues"]) + [str(c) for c in self.config.get("name_cues") or []]
         self._cue = re.compile(r"\b(?:" + "|".join(re.escape(c) for c in cues) + r")\s+([A-Z][a-z]{2,})(\s[A-Z][a-z]{2,})?\b")
         self._people = self._people_rx(list(self.config.get("people") or []) + list(people))
@@ -164,6 +166,11 @@ class Masker:
         alt = "|".join(re.escape(x) for x in sorted(parts, key=lambda x: (-len(x), x)))
         return re.compile(rf"(?:{alt})(?:'s)?")
 
+    def _email_allowed(self, value):
+        """An address `allow_emails` lists: the exact address, or any address at a listed `@domain`."""
+        v = value.strip().lower()
+        return any(v.endswith(a) if a.startswith("@") else v == a for a in self._allow_emails)
+
     def _on(self, switch):
         return not switch or self.config.get(switch) not in _OFF
 
@@ -181,6 +188,9 @@ class Masker:
         for p in PATTERNS:
             if p.get("mask", True) and self._on(p.get("switch", "")):
                 for s, e, value in list(_matches(p["rx"], text, p.get("group", 0), p.get("check", ""), taken)):
+                    if p["kind"] == "EMAIL" and self._email_allowed(value):
+                        taken.append((s, e))   # kept as written, and no other pattern reads inside it
+                        continue
                     take(p["kind"], p["class"], s, e, value)
         if self._on("person_names"):
             for m in self._cue.finditer(text):
