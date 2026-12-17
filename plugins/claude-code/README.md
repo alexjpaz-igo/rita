@@ -19,7 +19,7 @@ builds a second plugin under rita's state (`clean` and `reset` take it back): [t
 ## Hooks
 
 `hooks/hooks.json` wires `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`,
-`PostToolUseFailure` (a tool that ran and failed: treated as `post_tool`) and `SessionEnd` to `rita hook <event> --adapter claude-code`, and `Stop` to `rita hook turn_end` (below). The adapter is the only code that knows
+`PostToolUseFailure` (a tool that ran and failed: treated as `post_tool`) and `SessionEnd` to `rita hook <event> --adapter claude-code`, `Stop` to `rita hook turn_end` (below), and `WorktreeCreate`/`WorktreeRemove` to `scripts/rita_worktree.py` ([below](#worktrees-from-a-workspace)). The adapter is the only code that knows
 Claude Code's hook JSON:
 
 | rita's answer | What Claude Code is told |
@@ -37,6 +37,28 @@ nothing (Claude is never kept from stopping, so `stop_hook_active` cannot loop),
 `turn_end` audit row, marks the session active, and records any `chat` ask the turn left open as
 denied, since the call did not run (before, that waited for the next prompt). The session summary
 counts `turns`. With the daemon down the hook client does it in its own process. e2e `96-turn-end`.
+
+## Worktrees from a workspace
+
+`WorktreeCreate` and `WorktreeRemove` run `scripts/rita_worktree.py` (no daemon involved). Claude
+Code makes worktrees only for the repository a session was launched in, so a session started in a
+workspace folder that is not a git repository (a scratch folder beside the repos) could not isolate:
+`EnterWorktree` failed with "not in a git repository", and `EnterWorktree` with the `path` of a
+sibling repository's worktree was refused or asked to move the permission root.
+
+With a `WorktreeCreate` hook configured, Claude Code hands every worktree to it, inside a repository
+too, so the script covers both cases:
+
+| Session cwd | `name` | Worktree |
+| --- | --- | --- |
+| in a git repository | `feature` | `<top>/.claude/worktrees/feature`, branch `worktree-feature`, from the fetched default branch (`worktree.baseRef = "head"`: from HEAD); resumed if it exists. Claude Code's own layout |
+| not in a git repository | `<repo>/<name>` | `<repo>/.claude/worktrees/<name>`, resumed if it exists; a branch `<name>` already checked out returns that worktree, an existing branch `<name>` is checked out, otherwise `worktree-<name>` from the default branch |
+
+`<repo>` is found as `<dir>/<repo>` for the cwd and each parent up to the home folder (nearest
+first), then under each folder in `RITA_WORKTREE_ROOTS` (colon separated); `org/repo/name` names a
+deeper folder. A bare name from a workspace is refused with how to name the repository.
+`WorktreeRemove` runs `git worktree remove` without `--force`, so a worktree with changes stays, and
+deletes a `worktree-*` branch only when it is merged. Tests: `tests/test_worktree.py`.
 
 ## Slash commands
 
