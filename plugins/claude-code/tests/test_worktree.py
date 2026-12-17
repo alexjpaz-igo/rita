@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s plugins/claude-code/tests  (or `rita test c
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -135,6 +136,88 @@ class WorktreeHook(unittest.TestCase):
         kept = self.run_hook("remove", {"hook_event_name": "WorktreeRemove", "worktree_path": str(dirty)})
         self.assertEqual(kept.returncode, 1)
         self.assertTrue((dirty / "wip.txt").exists())
+
+
+class Install(unittest.TestCase):
+    """Opt-in per workspace: the hooks replace Claude Code's own worktrees wherever they apply."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name).resolve()
+        self.env = {**os.environ, "HOME": str(self.root / "home"), "GIT_CONFIG_GLOBAL": os.devnull}
+        self.workspace = self.root / "home/work/scratch"
+        self.workspace.mkdir(parents=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_script(self, *args, stdin="", env=None, cwd=None):
+        return subprocess.run([sys.executable, str(SCRIPT), *args], input=stdin, capture_output=True,
+                              text=True, env={**self.env, **(env or {})}, cwd=cwd)
+
+    def settings(self):
+        return json.loads((self.workspace / ".claude/settings.local.json").read_text())
+
+    def test_the_plugin_never_ships_them(self):
+        hooks = json.loads((HERE.parent / "hooks/hooks.json").read_text())["hooks"]
+        self.assertNotIn("WorktreeCreate", hooks, "global: would replace Claude Code's worktrees in every repo")
+        self.assertNotIn("WorktreeRemove", hooks)
+
+    def test_install_refuses_a_repository(self):
+        repo = self.root / "home/repo"
+        sh("git", "init", "-q", str(repo), cwd=self.root)
+        (repo / "sub").mkdir()
+        proc = self.run_script("install", str(repo / "sub"))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("inside a git repository", proc.stderr)
+        self.assertFalse((repo / "sub/.claude").exists())
+
+    def test_install_keeps_other_settings_and_is_idempotent(self):
+        (self.workspace / ".claude").mkdir()
+        (self.workspace / ".claude/settings.local.json").write_text(json.dumps(
+            {"permissions": {"allow": ["Bash(ls:*)"]}, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}))
+        for _ in range(2):
+            proc = self.run_script("install", str(self.workspace))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = self.settings()
+        self.assertEqual(data["permissions"], {"allow": ["Bash(ls:*)"]})
+        self.assertIn("Stop", data["hooks"])
+        self.assertEqual(len(data["hooks"]["WorktreeCreate"]), 1)
+        self.assertIn("rita_worktree.py\" create", data["hooks"]["WorktreeCreate"][0]["hooks"][0]["command"])
+        self.assertEqual(self.run_script("uninstall", str(self.workspace)).returncode, 0)
+        data = self.settings()
+        self.assertNotIn("WorktreeCreate", data["hooks"])
+        self.assertNotIn("WorktreeRemove", data["hooks"])
+        self.assertIn("Stop", data["hooks"])
+
+    def test_install_will_not_clobber_another_hook(self):
+        (self.workspace / ".claude").mkdir()
+        other = {"hooks": {"WorktreeCreate": [{"hooks": [{"type": "command", "command": "jj-worktree"}]}]}}
+        (self.workspace / ".claude/settings.local.json").write_text(json.dumps(other))
+        proc = self.run_script("install", str(self.workspace))
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(self.settings(), other)
+
+    def test_installed_command_finds_the_script_through_rita(self):
+        """Lay out an install like `rita update` does, put its bin on PATH, and run the hook command."""
+        opt = self.root / "opt/rita-x"
+        scripts = opt / "share/rita/plugins/claude-code/scripts"
+        scripts.mkdir(parents=True)
+        shutil.copy(SCRIPT, scripts / SCRIPT.name)
+        (opt / "bin").mkdir()
+        (opt / "bin/rita").write_text("#!/bin/sh\n")
+        (opt / "bin/rita").chmod(0o755)
+        link = self.root / "bin"
+        link.mkdir()
+        (link / "rita").symlink_to(opt / "bin/rita")
+        self.assertEqual(self.run_script("install", str(self.workspace)).returncode, 0)
+        command = self.settings()["hooks"]["WorktreeCreate"][0]["hooks"][0]["command"]
+        proc = subprocess.run(["sh", "-c", command], input=json.dumps({"cwd": str(self.workspace), "name": "solo"}),
+                              capture_output=True, text=True,
+                              env={**self.env, "PATH": f"{link}:{os.environ['PATH']}"})
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("rita worktree: ", proc.stderr, "the installed copy ran and answered")
+        self.assertIn("'<repo>/solo'", proc.stderr)
 
 
 if __name__ == "__main__":

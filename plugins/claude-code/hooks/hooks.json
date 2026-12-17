@@ -19,12 +19,6 @@
     "Stop": [
       { "hooks": [{ "type": "command", "command": "rita hook turn_end --adapter claude-code", "timeout": 5 }] }
     ],
-    "WorktreeCreate": [
-      { "hooks": [{ "type": "command", "command": "python3 ${CLAUDE_PLUGIN_ROOT}/scripts/rita_worktree.py create", "timeout": 120 }] }
-    ],
-    "WorktreeRemove": [
-      { "hooks": [{ "type": "command", "command": "python3 ${CLAUDE_PLUGIN_ROOT}/scripts/rita_worktree.py remove", "timeout": 60 }] }
-    ],
     "SessionEnd": [
       { "hooks": [{ "type": "command", "command": "rita hook session_end --adapter claude-code", "timeout": 10 }] }
     ]

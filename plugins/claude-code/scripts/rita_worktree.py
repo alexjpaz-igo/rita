@@ -6,23 +6,28 @@ in a workspace folder that is not a git repository (a scratch folder beside the 
 gets "Cannot create a worktree: not in a git repository", and EnterWorktree with a `path` to
 another repository's worktree is refused or asks to move the permission root.
 
-Once a WorktreeCreate hook is configured Claude Code hands every EnterWorktree (and every
-`isolation: worktree` agent, and `--worktree`) to it, inside a repository too. So this script does
-two things:
+Opt in per workspace, never globally: `install DIR` writes the two hooks into
+DIR/.claude/settings.local.json, and refuses when DIR is inside a git repository. A configured
+WorktreeCreate hook replaces Claude Code's own worktree code for that session, so sessions launched
+in a repository must not see it; project settings are read from the launch folder only, which keeps
+the hook to sessions started in the workspace.
 
-* cwd inside a git repository: what Claude Code does itself. `<top>/.claude/worktrees/<name>` on
-  branch `worktree-<name>`, from the remote's default branch (`worktree.baseRef` = "fresh", the
-  default) or HEAD ("head"); an existing worktree of that name is resumed.
+Within such a session:
+
 * cwd not in a git repository: the name is `<repo>/<name>`, where `<repo>` is a repository found
   as `<dir>/<repo>` for the cwd or one of its ancestors (nearest first, up to the home folder), or
   under a folder in RITA_WORKTREE_ROOTS (colon separated). A longer prefix names a deeper folder:
   `org/repo/name`. The worktree is `<repo>/.claude/worktrees/<name>`: an existing one is resumed,
-  a branch already checked out elsewhere returns that worktree, and otherwise one is made as above.
+  a branch already checked out elsewhere returns that worktree, and otherwise one is made.
+* cwd inside a git repository (an `isolation: worktree` agent of a session that already entered
+  one): what Claude Code does itself. `<top>/.claude/worktrees/<name>` on branch `worktree-<name>`,
+  from the remote's default branch (`worktree.baseRef` = "fresh", the default) or HEAD ("head");
+  an existing worktree of that name is resumed.
 
-Input is the hook JSON on stdin; the worktree's absolute path is the last line on stdout. Errors
-go to stderr with exit 1, and nothing is made.
+Hook input is the hook JSON on stdin; the worktree's absolute path is the last line on stdout.
+Errors go to stderr with exit 1, and nothing is made.
 
-Run: rita_worktree.py create | remove
+Run: rita_worktree.py create | remove | install DIR | uninstall DIR
 """
 import json
 import os
@@ -198,23 +203,100 @@ def remove(event):
     return path
 
 
+# The hook command finds this script through the `rita` on PATH, so it survives `rita update`.
+HOOK_COMMAND = ('sh -c \'exec python3 "$(dirname "$(readlink -f "$(command -v rita)")")/../share/rita/'
+                'plugins/claude-code/scripts/rita_worktree.py" {mode}\'')
+EVENTS = {"WorktreeCreate": ("create", 120), "WorktreeRemove": ("remove", 60)}
+MARK = "rita_worktree.py"
+
+
+def settings_file(directory):
+    directory = pathlib.Path(directory).expanduser().resolve()
+    if not directory.is_dir():
+        raise Refused(f"{directory} is not a folder")
+    return directory, directory / ".claude" / "settings.local.json"
+
+
+def read_settings(path):
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text())
+    except ValueError as err:
+        raise Refused(f"{path} is not valid JSON ({err}); fix it first")
+    if not isinstance(data, dict):
+        raise Refused(f"{path} does not hold a JSON object")
+    return data
+
+
+def without_ours(groups):
+    """The event's hook groups with this script's entries taken out."""
+    kept = []
+    for group in groups or []:
+        hooks = [h for h in group.get("hooks", []) if MARK not in str(h.get("command", ""))]
+        if hooks:
+            kept.append({**group, "hooks": hooks})
+    return kept
+
+
+def install(directory):
+    directory, path = settings_file(directory)
+    if repo_top(directory) is not None:
+        raise Refused(f"{directory} is inside a git repository; the hooks would replace Claude Code's "
+                      "own worktrees there. Install them only in a workspace folder that is not a repo")
+    data = read_settings(path)
+    hooks = data.setdefault("hooks", {})
+    for event, (mode, timeout) in EVENTS.items():
+        others = without_ours(hooks.get(event))
+        if others:
+            raise Refused(f"{path} already has another {event} hook; Claude Code runs one, so merge by hand")
+        hooks[event] = [{"hooks": [{"type": "command", "command": HOOK_COMMAND.format(mode=mode),
+                                    "timeout": timeout}]}]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n")
+    return path
+
+
+def uninstall(directory):
+    _, path = settings_file(directory)
+    data = read_settings(path)
+    hooks = data.get("hooks") or {}
+    for event in EVENTS:
+        if event in hooks:
+            kept = without_ours(hooks[event])
+            if kept:
+                hooks[event] = kept
+            else:
+                del hooks[event]
+    if "hooks" in data and not hooks:
+        del data["hooks"]
+    if path.exists():
+        path.write_text(json.dumps(data, indent=2) + "\n")
+    return path
+
+
 def main(argv):
-    if len(argv) != 2 or argv[1] not in ("create", "remove"):
+    mode = argv[1] if len(argv) > 1 else None
+    if not ((mode in ("create", "remove") and len(argv) == 2)
+            or (mode in ("install", "uninstall") and len(argv) == 3)):
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         return 2
     try:
-        event = json.load(sys.stdin)
-    except ValueError:
-        event = {}
-    try:
-        result = create(event) if argv[1] == "create" else remove(event)
+        if mode in ("install", "uninstall"):
+            path = (install if mode == "install" else uninstall)(argv[2])
+            print(f"rita worktree: {mode}ed the WorktreeCreate/WorktreeRemove hooks in {path}")
+            return 0
+        try:
+            event = json.load(sys.stdin)
+        except ValueError:
+            event = {}
+        result = create(event) if mode == "create" else remove(event)
     except Refused as err:
         print(f"rita worktree: {err}", file=sys.stderr)
         return 1
-    if result is not None and argv[1] == "create":
+    if result is not None and mode == "create":
         print(result.resolve())
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))
